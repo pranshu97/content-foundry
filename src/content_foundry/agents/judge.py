@@ -16,6 +16,7 @@ from ..templates import select_template
 from .judge_checks import (
     compliance_check,
     credential_recital_report,
+    custom_ending_requested,
     ending_report,
     freshness_and_fatigue,
     freshness_why,
@@ -26,7 +27,9 @@ from .judge_checks import (
     hook_score,
     hook_why,
     open_loop_report,
+    prompt_meta_leak_report,
     redundancy_report,
+    serious_tone_requested,
     specificity_score,
     specificity_why,
     specified_figures_report,
@@ -87,12 +90,19 @@ class Judge:
         # Retention open loop: a declared/teased end-payoff MUST actually be delivered (never a bait-
         # and-switch). Long-form only — Shorts don't plant open loops.
         open_loop_ok, open_loop_note = (True, "") if s.is_short else open_loop_report(script)
-        # The presenter's background must be WOVEN IN, never READ OUT: a long verbatim run of the
-        # configured bio is a CV recital, the most obvious machine tell an opening can carry.
-        bio_ok, bio_note = credential_recital_report(script, s.creator_bio)
+        # The presenter's background must be WOVEN IN after 0:30, short, single-role, never recited.
+        bio_ok, bio_note = credential_recital_report(
+            script,
+            s.creator_bio,
+            is_short=s.is_short,
+            min_opening_sec=s.opening_peak_window_sec,
+        )
         # A quantity the CREATOR wrote into --instructions must come back unchanged. Coverage checks
         # cannot see this: the ask is covered and the topic discussed, only the number is wrong.
-        figures_ok, figures_note = specified_figures_report(script, instructions)
+        figures_ok, figures_note = specified_figures_report(script, instructions, brief=brief)
+        # Internal prompt/pipeline meta-terms ("comment friction beat", "open loop", "b-roll") must
+        # NEVER be spoken out loud in narration/hook/CTA.
+        meta_leak_ok, meta_leak_note = prompt_meta_leak_report(script)
 
         # An egregiously short draft (a single scene) is rejected without spending an LLM call,
         # exactly like a grounding/compliance violation. Full completeness (scene/word floors) is
@@ -105,6 +115,7 @@ class Judge:
             or (not open_loop_ok)
             or (not bio_ok)
             or (not figures_ok)
+            or (not meta_leak_ok)
         )
 
         # ---- subjective dims: LLM (hybrid/llm) or heuristic (deterministic / fallback) ----
@@ -122,7 +133,11 @@ class Judge:
             "Tie every stated number to a fact_ref from the DataBrief.",
             "hook": hook_why(script),
             "freshness": freshness_why(script.template_id, fresh, recent_template_ids),
-            "compliance": "synthetic_disclosure flag is not set.",
+            "compliance": (
+                "synthetic_disclosure flag is set."
+                if comp_ok
+                else "synthetic_disclosure flag is not set."
+            ),
             "ending": end_detail,
         }
         justif = {**justif, **code_justif}
@@ -147,12 +162,16 @@ class Judge:
             "freshness": round(fresh.score / 2, 2),
             "compliance": round(comp_score / 2, 2),
         }
+        serious_tone = serious_tone_requested(instructions)
+        custom_ending = custom_ending_requested(instructions)
+        wittiness_floor = None if serious_tone else s.wittiness_min
+        ending_floor = None if custom_ending else s.ending_min
         floors = {
             "grounding": s.grounding_min,
             "insight": s.insight_min,
-            "wittiness": s.wittiness_min,
+            "wittiness": wittiness_floor,
             "engagement": s.engagement_min,
-            "ending": s.ending_min,
+            "ending": ending_floor,
         }
         dimensions = [
             self._dimension(
@@ -164,6 +183,8 @@ class Judge:
                 evidence=evidence.get(name),
                 justification=justif.get(name),
                 forced_template_id=forced_template_id,
+                suppress_fix=(name == "wittiness" and serious_tone)
+                or (name == "ending" and custom_ending),
             )
             for name in WEIGHTS
         ]
@@ -179,16 +200,16 @@ class Judge:
         min_scenes_eff = max(2, round(s.effective_min_scenes * factor))
         completeness_ok = len(script.scenes) >= min_scenes_eff and script.word_count >= word_floor
         insight_ok = ins >= s.insight_min * factor
-        wittiness_ok = wit >= s.wittiness_min * factor
+        wittiness_ok = True if wittiness_floor is None else (wit >= wittiness_floor * factor)
         engagement_ok = eng >= s.engagement_min * factor
-        ending_ok = end5 >= s.ending_min
+        ending_ok = True if ending_floor is None else (end5 >= ending_floor)
         strict_complete = (
             len(script.scenes) >= s.effective_min_scenes and script.word_count >= strict_floor
         )
         gates_relaxed = relief > 0.0 and (
             (completeness_ok and not strict_complete)
             or (insight_ok and ins < s.insight_min)
-            or (wittiness_ok and wit < s.wittiness_min)
+            or (wittiness_floor is not None and wittiness_ok and wit < wittiness_floor)
             or (engagement_ok and eng < s.engagement_min)
         )
 
@@ -202,6 +223,9 @@ class Judge:
             ending_ok=ending_ok,
             redundancy_ok=redundancy_ok,
             open_loop_ok=open_loop_ok,
+            bio_ok=bio_ok,
+            figures_ok=figures_ok,
+            meta_leak_ok=meta_leak_ok,
             fatigue=fresh.fatigue,
             completeness_ok=completeness_ok,
             attempt_number=attempt_number,
@@ -234,6 +258,7 @@ class Judge:
                 None if open_loop_ok else open_loop_note,
                 None if bio_ok else bio_note,
                 None if figures_ok else figures_note,
+                None if meta_leak_ok else meta_leak_note,
             )
         )
 
@@ -330,6 +355,7 @@ class Judge:
         evidence: str | None,
         justification: str | None,
         forced_template_id: str | None,
+        suppress_fix: bool = False,
     ) -> DimensionScore:
         if compliance_ok is not None:
             passed = compliance_ok
@@ -337,7 +363,11 @@ class Judge:
             passed = score >= floor
         else:
             passed = True
-        fix = None if (passed and score >= 3.5) else self._fix_for(name, forced_template_id)
+        fix = (
+            None
+            if (suppress_fix or (passed and score >= 3.5))
+            else self._fix_for(name, forced_template_id)
+        )
         return DimensionScore(
             dimension=name,
             score_1_5=score_1_5,
@@ -377,6 +407,9 @@ class Judge:
         ending_ok: bool,
         redundancy_ok: bool,
         open_loop_ok: bool = True,
+        bio_ok: bool = True,
+        figures_ok: bool = True,
+        meta_leak_ok: bool = True,
         fatigue: bool,
         completeness_ok: bool,
         attempt_number: int,
@@ -391,6 +424,9 @@ class Judge:
             or not ending_ok
             or not redundancy_ok
             or not open_loop_ok
+            or not bio_ok
+            or not figures_ok
+            or not meta_leak_ok
             or fatigue
             or not completeness_ok
         )
@@ -410,6 +446,7 @@ class Judge:
         open_loop_note=None,
         bio_note=None,
         figures_note=None,
+        meta_leak_note=None,
     ) -> str:
         """A per-dimension critique the Generator can act on — reuses the judge's own reasoning
         (justification + the evidence it flagged) for every dimension that fell short, so the
@@ -421,7 +458,9 @@ class Judge:
                 "- KEEP INTACT (already strong — edit around these, do NOT let them regress): "
                 f"{', '.join(strengths)}."
             )
-        # The creator's own figures come FIRST: everything else is craft, this one is factually wrong.
+        # Hard factual & meta-leak gates come FIRST: everything else is craft, these are ship-blockers.
+        if meta_leak_note:
+            lines.append(f"- {meta_leak_note}")
         if figures_note:
             lines.append(f"- {figures_note}")
         if bio_note:
@@ -438,7 +477,7 @@ class Judge:
                 "noticeably different hook."
             )
         for d in dimensions:
-            if d.passed and d.score >= 3.5:  # only critique what needs work
+            if d.passed and (d.score >= 3.5 or d.fix_suggestion is None):
                 continue
             flag = (
                 " (BELOW REQUIRED FLOOR)" if d.minimum is not None and d.score < d.minimum else ""

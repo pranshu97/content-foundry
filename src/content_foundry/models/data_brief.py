@@ -11,7 +11,7 @@ from .provenance import Provenance, utcnow
 
 
 class Citation(BaseModel):
-    source: str = ""  # adzuna | layoffs | news | bls | research; BLANK when none was supplied
+    source: str = ""  # search | research | domain; BLANK when none was supplied
     url: str | None = None
     observed_at: datetime
     snippet: str  # exact normalized signal text supporting the fact

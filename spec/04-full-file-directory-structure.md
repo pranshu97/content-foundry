@@ -40,11 +40,11 @@ career-advice-channel/
 │       │   ├── local_provider.py  # OpenAI-compatible local LLM (Ollama / LM Studio / vLLM)
 │       │   ├── fallback.py        # FallbackProvider (primary→secondary)
 │       │   ├── tiering.py         # TaskTier (HEAVY vs LIGHT) model selector
-│       │   ├── tts.py             # TTSProvider + ElevenLabs/OpenAI/Edge/Piper + Chatterbox & IndexTTS-2
+│       │   ├── tts.py             # TTSProvider + ElevenLabs/Edge + Chatterbox & IndexTTS-2
 │       │   ├── indextts2_worker.py # persistent JSON line-protocol worker in separate venv
 │       │   ├── text_normalize.py  # speechify_numbers, prepare_tts_text, acronym/designation rules
-│       │   ├── image.py           # ImageProvider + Google/OpenAI/Stability/Pollinations + fallback
-│       │   ├── broll.py           # Pexels/Pixabay/Coverr clients + cliche/relevance scoring
+│       │   ├── image.py           # ImageProvider + GoogleImage (best-first model chain)
+│       │   ├── broll.py           # Pexels/Pixabay clients + cliche/relevance scoring
 │       │   ├── sfx.py             # SfxLibrary (local data/sounds) + optional Freesound download
 │       │   ├── render_backend.py  # RenderBackend + FfmpegBackend (loudnorm, zoompan, reframe)
 │       │   ├── youtube.py         # Publisher protocol + YouTubePublisher + recategorized_snippet
@@ -53,10 +53,6 @@ career-advice-channel/
 │       ├── datasources/           # Pluggable fetchers
 │       │   ├── __init__.py
 │       │   ├── base.py            # DataSource protocol
-│       │   ├── adzuna.py          # job postings + salary
-│       │   ├── layoffs.py         # layoffs RSS/dataset
-│       │   ├── news.py            # industry reports / news
-│       │   ├── bls.py             # optional gov baseline
 │       │   ├── search.py          # domain-agnostic web search (DuckDuckGo/Tavily/Brave)
 │       │   └── registry.py        # builds enabled sources from config
 │       │
@@ -88,7 +84,6 @@ career-advice-channel/
 │       │   ├── captions.py        # build .srt/.ass from word timings
 │       │   ├── timeline.py        # map script scenes -> word-aligned timed media segments
 │       │   ├── sound_design.py    # mix_studio_audio (scene SFX + UI ticks/whooshes + -30dB ambient bed)
-│       │   ├── diagram.py         # draw a matrix / bars / ladder / flow shot with matplotlib
 │       │   ├── motion.py          # pick + build a camera move for a generated still (zoompan)
 │       │   ├── subscribe.py       # Subscribe-nudge badge (Pillow) + overlay spec
 │       │   ├── like_nudge.py      # glowing Like badge (Pillow) + overlay spec
@@ -98,7 +93,7 @@ career-advice-channel/
 │       │   ├── seo.py             # title/chapters/hashtags + bottom `Sources:` provenance collector
 │       │   └── timebox.py         # time-context for the writer (evergreen-by-default)
 │       │
-│       ├── prompts/               # Externalized XML-structured prompt library (17 .txt files)
+│       ├── prompts/               # Externalized XML-structured prompt library (16 .txt files)
 │       │   ├── __init__.py        # loader: load_prompt(name) / render_prompt(...) -> str
 │       │   ├── script_generator.system.txt
 │       │   ├── script_wit_craft.system.txt
@@ -111,7 +106,6 @@ career-advice-channel/
 │       │   ├── affiliate_queries.system.txt
 │       │   ├── pronunciation.system.txt
 │       │   ├── broll_director.system.txt
-│       │   ├── scene_image_director.system.txt
 │       │   ├── scene_image_director_dual.system.txt
 │       │   ├── motion_graphics_director.system.txt
 │       │   ├── storyboard_critic.system.txt
@@ -139,25 +133,11 @@ career-advice-channel/
 │       │
 │       ├── safeguards/
 │       │   ├── __init__.py
+│       │   ├── budget.py          # CreditMonitor + estimate_cost (ENFORCE_BUDGET_CAP)
 │       │   ├── disclosure.py      # synthetic-content disclosure injector + publish gate
-│   ├── seed_demo.py               # insert a demo run for the dashboard
-│   ├── backup_secrets.py          # bundle/verify/restore local-only secrets & assets
-│   ├── check_no_secrets.py        # pre-commit & CI guard blocking secrets/personal identifiers
-│   ├── recategorize.py            # safe read-modify-write YouTube category backfill
-│   └── verify_templates.py        # offline DOM-layout + ffprobe verifier for all 7 motion templates
+│       │   └── grounding.py       # stat extractor + KeyFact citation verifier
 │       │
-│       ├── notifications/         # Alerting (see Ch. 25)
-│       │   ├── __init__.py
-│       │   ├── base.py            # Notifier protocol + NullNotifier
-│       │   ├── telegram.py        # TelegramNotifier (Bot API)
-│       │   ├── factory.py         # build notifier + NOTIFY_EVENTS filter
-│       │   └── credit_monitor.py  # token/cost tracking -> low_credits alerts
-│       │
-│       ├── cli.py                 # Typer app (see Ch. 17)
-│       └── scheduler.py           # APScheduler entry (see Ch. 18)
-│
-├── dashboard/
-│   └── app.py                     # Streamlit review dashboard (see Ch. 20)
+│       └── cli.py                 # Typer app (see Ch. 17)
 │
 ├── secrets/                       # gitignored: client_secrets.json, youtube_token.json, credentials.env (optional)
 │
@@ -170,32 +150,20 @@ career-advice-channel/
 │
 ├── scripts/
 │   ├── init_db.py                 # create tables
-│   └── seed_demo.py               # insert a demo run for the dashboard
+│   ├── backup_secrets.py          # bundle/verify/restore local-only secrets & assets
+│   ├── check_no_secrets.py        # pre-commit & CI guard blocking secrets/personal identifiers
+│   ├── recategorize.py            # safe read-modify-write YouTube category backfill
+│   └── verify_templates.py        # offline DOM-layout + ffprobe verifier for all 7 motion templates
 │
 └── tests/
     ├── conftest.py                # fixtures: fake provider, fake sources, tmp run dir
-    ├── unit/
-    │   ├── test_models.py
-    │   ├── test_datasources.py
-    │   ├── test_data_fetcher.py
-    │   ├── test_script_generator.py
-    │   ├── test_judge.py
-    │   ├── test_templates.py
-    │   ├── test_safeguards.py
-    │   └── test_artifacts.py
-    ├── integration/
-    │   ├── test_orchestrator_full.py
-    │   ├── test_resume_from_stage.py
-    │   └── test_revision_loop.py
-    └── fixtures/
-        ├── sample_signals.json
-        ├── sample_data_brief.json
-        ├── sample_script.json
-        └── sample_judge_report.json
+    ├── agent/                     # per-agent contract tests
+    ├── unit/                      # pure unit, config, motion-upgrade, architecture & repo-hygiene suites
+    └── integration/               # full dry-run, resume, cost-controls, voiceover-edit & e2e template suites
 ```
 
 ### 4.2 Layering rules (import direction)
-`cli/scheduler/dashboard → pipeline → agents → (providers | datasources | templates | prompts | safeguards) → models`.
+`cli → pipeline → agents → (providers | datasources | templates | prompts | safeguards) → models`.
 - `models` import nothing internal (leaf).
 - `persistence` is used by `pipeline` only.
 - No upward imports; no agent imports another agent. The Orchestrator is the only place that knows the full sequence.

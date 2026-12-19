@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 from content_foundry.models import RunState, Verdict
-from content_foundry.notifications import NullNotifier
 from content_foundry.pipeline.orchestrator import Orchestrator
 from content_foundry.providers.youtube import DryRunPublisher
 
@@ -14,8 +13,9 @@ from content_foundry.providers.youtube import DryRunPublisher
 def test_resume_from_stage_uses_operator_edits(settings, sample_signals, fakes):
     # Phase 1 — run through the Judge (PASS).
     orch1 = Orchestrator(
-        settings, notifier=NullNotifier(), llm_provider=fakes.LLM(),
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        settings,
+        llm_provider=fakes.LLM(),
+        sources=[fakes.DataSource("search", sample_signals)],
     )
     r1 = orch1.run(from_stage="fetch", to_stage="judge", niche="tech careers")
     assert r1.verdict == Verdict.PASS
@@ -29,9 +29,12 @@ def test_resume_from_stage_uses_operator_edits(settings, sample_signals, fakes):
 
     # Phase 3 — resume from voiceover (new orchestrator, same DB/output via env).
     orch2 = Orchestrator(
-        settings, notifier=NullNotifier(), dry_run=True,
-        tts_provider=fakes.TTS(with_timings=True), image_provider=None,
-        render_backend=fakes.Render(), publisher=DryRunPublisher(),
+        settings,
+        dry_run=True,
+        tts_provider=fakes.TTS(with_timings=True),
+        image_provider=None,
+        render_backend=fakes.Render(),
+        publisher=DryRunPublisher(),
     )
     r2 = orch2.run(run_id=run_id, from_stage="voiceover", to_stage="voiceover")
     assert r2.final_state == RunState.VOICED
@@ -55,9 +58,9 @@ def test_resume_generate_after_failure_no_attempt_collision(
         "insight": {"justification": "x", "evidence": "x", "score_1_5": 1},
     }
     orch1 = Orchestrator(
-        settings, notifier=NullNotifier(),
+        settings,
         llm_provider=fakes.LLM(script_json=generic_payload, judge_json=low_judge),
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        sources=[fakes.DataSource("search", sample_signals)],
     )
     r1 = orch1.run(from_stage="fetch", to_stage="judge", niche="tech", run_id="RESUMEGEN")
     assert r1.final_state == RunState.FAILED
@@ -65,8 +68,10 @@ def test_resume_generate_after_failure_no_attempt_collision(
 
     # Phase 2 — resume from generate with a good model: must NOT hit the UNIQUE attempts key.
     orch2 = Orchestrator(
-        settings, notifier=NullNotifier(), dry_run=True, llm_provider=fakes.LLM(),
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        settings,
+        dry_run=True,
+        llm_provider=fakes.LLM(),
+        sources=[fakes.DataSource("search", sample_signals)],
     )
     r2 = orch2.run(run_id="RESUMEGEN", from_stage="generate", to_stage="judge")
     assert r2.verdict == Verdict.PASS
@@ -87,4 +92,3 @@ def test_resume_infers_stage_from_artifacts(settings):
 
     paths.artifact("visuals").write_text("{}", encoding="utf-8")
     assert _infer_next_stage("INFER1") == "render"  # got to visuals -> resume at render
-

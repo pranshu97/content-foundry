@@ -1,4 +1,4 @@
-"""Stock B-roll clients: Pexels + Pixabay + Coverr, aggregated by MultiBrollClient (Ch. 11.5).
+"""Stock B-roll clients: Pexels + Pixabay, aggregated by MultiBrollClient (Ch. 11.5).
 
 Disabled gracefully (NullBrollClient) when no key is set; each scene then falls back to generation.
 """
@@ -39,7 +39,7 @@ _PAGE_WEIGHTS = (6, 3, 1)  # ~60% page 1, ~30% page 2, ~10% page 3
 
 
 def _pick_page(rng: random.Random, *, base: int = 1) -> int:
-    """Return a front-biased page number. ``base`` is 1 for Pexels/Pixabay and 0 for Coverr (0-indexed)."""
+    """Return a front-biased 1-indexed page number (pages 1..3) for Pexels/Pixabay."""
     pages = list(range(base, base + len(_PAGE_WEIGHTS)))
     return rng.choices(pages, weights=list(_PAGE_WEIGHTS), k=1)[0]
 
@@ -285,6 +285,52 @@ _OFF_TOPIC_SUBJECTS = frozenset(
         "embryo",
         "fetus",
         "hormone",
+        # civil construction / heavy industrial / traffic / aviation — classic literal-noun traps on
+        # abstract tech words ("infrastructure" -> angle grinder cutting steel rebar, "platform" ->
+        # concrete construction site, "gauge" -> highway CCTV / car speedometer, "runway" -> airport).
+        "construction",
+        "welding",
+        "welder",
+        "grinder",
+        "grinding",
+        "rebar",
+        "cement",
+        "concrete",
+        "excavator",
+        "bulldozer",
+        "crane",
+        "scaffold",
+        "scaffolding",
+        "hardhat",
+        "masonry",
+        "bricklayer",
+        "sawmill",
+        "smelting",
+        "foundry",
+        "oilrig",
+        "refinery",
+        "sparks",
+        "blowtorch",
+        "jackhammer",
+        "forklift",
+        "traffic",
+        "highway",
+        "freeway",
+        "motorway",
+        "cctv",
+        "surveillance",
+        "speedometer",
+        "odometer",
+        "tachometer",
+        "tarmac",
+        "airfield",
+        "airplane",
+        "aircraft",
+        "aviation",
+        "greenscreen",
+        "chromakey",
+        "chroma",
+        "cartoon",
     }
 )
 
@@ -500,7 +546,60 @@ DEFAULT_BROLL_CLICHES: tuple[str, ...] = (
     "hooded hacker",
     "glowing brain",
     "matrix rain",
+    "green screen",
+    "greenscreen",
+    "chroma key",
+    "chromakey",
+    "blue screen",
+    "bluescreen",
+    "alpha channel",
+    "subscribe",
+    "subscribe button",
+    "like button",
+    "thumbs up",
+    "bell icon",
+    "notification bell",
+    "social media icon",
+    "lower third",
+    "end screen",
+    "button animation",
+    "icon animation",
 )
+
+# Polysemous abstract/metaphorical tech nouns whose literal stock-video meaning is completely wrong
+# out of context ("infrastructure" -> angle grinder on rebar, "platform" -> concrete construction
+# site, "gauge" -> highway CCTV / car speedometer, "runway" -> airport tarmac, "canary" -> bird).
+_AMBIGUOUS_MOMENT_WORDS = frozenset(
+    {
+        "infrastructure",
+        "platform",
+        "gauge",
+        "pipeline",
+        "bridge",
+        "ladder",
+        "cliff",
+        "runway",
+        "shield",
+        "valve",
+        "wave",
+        "pool",
+        "trap",
+        "canary",
+        "track",
+        "model",
+        "scale",
+        "frame",
+        "field",
+        "band",
+        "tier",
+        "level",
+        "loop",
+        "window",
+        "channel",
+        "stream",
+    }
+)
+_AMBIGUOUS_MOMENT_STEMS = frozenset(_norm(w) for w in _AMBIGUOUS_MOMENT_WORDS)
 
 
 def has_broll_cliche(
@@ -509,7 +608,11 @@ def has_broll_cliche(
     ban_phrases: list[str] | tuple[str, ...] | None = None,
 ) -> bool:
     """True when a stock search query or clip tags/slug hits ``cliche_banlist`` / ``broll_style_banlist``."""
-    phrases = DEFAULT_BROLL_CLICHES if ban_phrases is None else tuple(ban_phrases)
+    phrases = (
+        DEFAULT_BROLL_CLICHES
+        if ban_phrases is None
+        else (*DEFAULT_BROLL_CLICHES, *tuple(ban_phrases))
+    )
     if not phrases:
         return False
     meta_txt = " ".join(str(m) for m in meta) if isinstance(meta, list | tuple) else str(meta or "")
@@ -532,19 +635,10 @@ def _clip_ok(
     ban_phrases: list[str] | tuple[str, ...] | None = None,
 ) -> bool:
     """Keep a candidate clip only when it is NOT an off-topic stock subject the query never asked for,
-    NOT a banned neon/stock-chart/cyberpunk cliche,
+    NOT a banned neon/stock-chart/cyberpunk/chroma-key cliche,
     AND — when we know this video's vocabulary (``vocab``) — its tags/slug (a) actually touch that
     vocabulary, (b) name ENOUGH of THIS beat's SPECIFIC words (see ``_required_matches``), and (c) name
-    something the line it will sit under actually says (``moment``). The vocab check stops
-    holiday/greeting/unrelated clips that dodge the denylist (e.g. a 'Happy Valentine's Day' clip in a
-    software video); the per-beat specific-word check stops a clip which merely shares a generic
-    'person/hand/office' word (a honey-scraping clip for an ML-interview beat); the moment check is
-    what stops a clip that matches the BEAT but not the moment — a beat is written once for a whole
-    scene, so "developer working on laptop coffee shop night" was passing under a line about inference
-    latency and hardware bottlenecks. With NO vocabulary we can't positively filter, so keep; but a
-    clip with NO tags/slug while a vocabulary IS known is unverifiable (a bare stock URL) and is
-    DROPPED. Now that a rejected clip falls back to a GENERATED image, we hold clips to this much
-    higher bar rather than show anything off-topic."""
+    a concrete unambiguous term from the line it will sit under (``moment``)."""
     if has_broll_cliche(query, meta, ban_phrases):
         return False
     if _off_topic(query, meta):
@@ -555,50 +649,27 @@ def _clip_ok(
         meta = " ".join(str(m) for m in meta)
     meta_words = set(re.findall(r"[a-z]+", str(meta).lower()))
     if not meta_words:
-        # A strong video vocabulary IS known, but this candidate carries no describable tags/slug to
-        # check against it (a bare stock URL). We can't confirm it is on-topic, and that gap is exactly
-        # how off-topic padding — the recurring Valentine's / greeting-card clip that dodges the
-        # denylist — sneaks in. Drop it: the candidate pool is large and the scene falls back to its
-        # card, so losing one unverifiable clip keeps junk out at no real cost.
         return False
-    # HIGH-CONFIDENCE MATCH: the clip must actually name what THIS beat asked for. From the beat we
-    # take its SPECIFIC words (concrete subject/action, ignoring generic 'person/hand/shot' filler)
-    # and require the clip's own tags/slug to name TWO THIRDS of them (rounded up), and at least TWO
-    # whenever the beat offers two. A clip matching one word of a rich beat is a borderline match that
-    # reads as filler on screen; rejecting it falls back to a bespoke GENERATED image depicting the
-    # WHOLE beat, which is now the more relevant option. Only a genuinely single-word beat can pass on
-    # one match.
     specific = {
         w
         for w in re.findall(r"[a-z]+", (query or "").lower())
         if len(w) >= 3 and w not in _GENERIC_SUBJECTS and w not in _STOCK_FILLER
     }
     if not specific:
-        # The beat is ALL set dressing -- "person working laptop modern", "tech team looking monitor
-        # screen" -- so there is no discriminating word to hold a clip to and the check below cannot
-        # run. Falling through used to let such a beat pass on the vocabulary and moment gates alone,
-        # which is how the most GENERIC footage in the library got in: the clips it returns are the
-        # anonymous desk/office/building shots that sit on every mass-produced video, and stock
-        # libraries tag thousands of them identically. Refuse instead. This is the same judgement the
-        # empty-``meta_words`` branch above already makes -- when relevance cannot be VERIFIED we do
-        # not gamble -- and the beat falls back to a bespoke generated image built from the whole
-        # line, which is strictly more relevant than a stranger at a desk.
         return False
     if len(meta_words & specific) < _required_matches(len(specific)):
         return False
-    # THE MOMENT GATE: the beat is written once per SCENE, but a scene runs 45-90 s and carries several
-    # different claims, so a clip that satisfies the beat can still be sitting under a line it has
-    # nothing to do with. Require the clip to name at least one discriminating word from the words
-    # actually spoken over it. Stemmed on both sides so "servers"/"server" and "pipelines"/"pipeline"
-    # count. When the line offers no concrete word at all (pure abstraction) there is nothing to
-    # verify against and nothing worth showing as stock, so the shot goes to a generated image.
-    #
-    # ONE HIT IS THE FLOOR, DO NOT RAISE IT. Requiring two was MEASURED on run 0023 and took its stock
-    # footage from 4 clips to ZERO. The asymmetry is why: `_search_terms` trims a clip's query to 4
-    # words while a narration window carries 16-22 discriminating words, so "share two" is a demand on
-    # the CLIP's tiny vocabulary, not on the line's rich one -- the same trap as `_required_matches`.
-    if moment and not {_norm(w) for w in meta_words} & moment:
-        return False
+    if moment:
+        stem_meta = {_norm(w) for w in meta_words}
+        m_hits = stem_meta & moment
+        if not m_hits:
+            return False
+        # Prevent single-noun literal traps ("infrastructure" -> rebar grinder, "platform" ->
+        # concrete pour, "gauge" -> traffic CCTV): when the spoken moment offers concrete non-ambiguous
+        # domain words, a lone polysemous metaphor hit is insufficient on its own.
+        unambiguous_moment = moment - _AMBIGUOUS_MOMENT_STEMS
+        if unambiguous_moment and m_hits <= _AMBIGUOUS_MOMENT_STEMS and len(m_hits) < 2:
+            return False
     return bool(meta_words & vocab)
 
 
@@ -609,15 +680,7 @@ def score_broll_match(
     moment: frozenset[str] = frozenset(),
     ban_phrases: list[str] | tuple[str, ...] | None = None,
 ) -> float:
-    """Continuous relevance score in ``[0.0, 1.0]`` for a candidate stock B-roll clip.
-
-    Returns ``0.0`` whenever ``_clip_ok`` rejects the candidate (denylist, cliche/style banlist,
-    set-dressing-only query, missing tags, insufficient specific matches, or moment mismatch).
-    When ``vocab`` is empty (no video context supplied), returns ``1.0`` for any non-off-topic clip.
-    Otherwise blends stemmed discriminating-query coverage, spoken-moment overlap, and
-    video-vocabulary grounding so ``broll_relevance_threshold`` (default ``0.78``) cleanly rejects
-    weak filler clips.
-    """
+    """Continuous relevance score in ``[0.0, 1.0]`` for a candidate stock B-roll clip."""
     if not _clip_ok(query, meta, vocab, moment, ban_phrases=ban_phrases):
         return 0.0
     if not vocab:
@@ -634,12 +697,13 @@ def score_broll_match(
     stem_spec = {_norm(w) for w in specific}
     spec_cov = len(stem_meta & stem_spec) / max(len(stem_spec), 1)
     if moment:
-        m_hits = len(stem_meta & moment)
-        moment_score = min(1.0, 0.72 + 0.14 * m_hits)
+        m_hits = stem_meta & moment
+        unambig_hits = len(m_hits - _AMBIGUOUS_MOMENT_STEMS)
+        moment_score = min(1.0, 0.68 + 0.16 * unambig_hits + 0.06 * len(m_hits))
     else:
         moment_score = 0.85
     vocab_score = min(1.0, len(meta_words & set(vocab)) / 2.0)
-    return round(min(1.0, 0.48 * spec_cov + 0.34 * moment_score + 0.18 * vocab_score), 4)
+    return round(min(1.0, 0.44 * spec_cov + 0.38 * moment_score + 0.18 * vocab_score), 4)
 
 
 @runtime_checkable
@@ -782,70 +846,6 @@ class PixabayBrollClient:
                     if sc > 0.0 and sc >= self._min_score:
                         scored.append((sc, idx, link))
                     break
-        if self._min_score > 0.0:
-            scored.sort(key=lambda t: (-t[0], t[1]))
-        return [link for _, _, link in scored]
-
-    def download(self, url: str) -> bytes:
-        return _download_bytes(url)
-
-
-class CoverrBrollClient:
-    """Free stock video from Coverr (coverr.co). A third source so scenes draw from an even bigger,
-    more varied pool. The key is requested at team@coverr.co, and Coverr asks that you attribute it
-    (credit "Videos from Coverr"); it is therefore opt-in (empty key -> not used)."""
-
-    enabled = True
-    name = "coverr"
-    _SEARCH_URL = "https://api.coverr.co/videos"
-
-    def __init__(
-        self,
-        api_key: str,
-        pool_size: int = 15,
-        *,
-        rng: random.Random | None = None,
-        min_score: float = 0.0,
-        ban_phrases: list[str] | tuple[str, ...] | None = None,
-    ) -> None:
-        self._api_key = api_key
-        self._pool_size = max(1, pool_size)
-        self._rng = rng or random.Random()
-        self._min_score = max(0.0, float(min_score))
-        self._ban_phrases = tuple(ban_phrases) if ban_phrases is not None else None
-
-    def search(self, query: str, *, context: str = "", moment: str = "") -> list[str]:
-        import httpx
-
-        if has_broll_cliche(query, "", self._ban_phrases):
-            return []
-        resp = httpx.get(
-            self._SEARCH_URL,
-            params={
-                "api_key": self._api_key,
-                "query": query,
-                "page": _pick_page(self._rng, base=0),  # Coverr pages are 0-indexed
-                "page_size": self._pool_size,
-                "urls": "true",  # include the mp4 links in the list response
-            },
-            timeout=30,
-        )
-        resp.raise_for_status()
-        vocab = set(re.findall(r"[a-z]{3,}", context.lower()))
-        spoken = moment_terms(moment)
-        scored: list[tuple[float, int, str]] = []
-        for idx, hit in enumerate(resp.json().get("hits", [])):
-            link = (hit.get("urls") or {}).get("mp4")
-            if link:
-                sc = score_broll_match(
-                    query,
-                    [hit.get("title", ""), hit.get("tags", "")],
-                    vocab,
-                    spoken,
-                    ban_phrases=self._ban_phrases,
-                )
-                if sc > 0.0 and sc >= self._min_score:
-                    scored.append((sc, idx, link))
         if self._min_score > 0.0:
             scored.sort(key=lambda t: (-t[0], t[1]))
         return [link for _, _, link in scored]

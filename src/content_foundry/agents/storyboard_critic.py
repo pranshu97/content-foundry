@@ -23,27 +23,43 @@ from ..production.visual_router import (
     SHOT_TYPE_CYCLE,
     TEMPLATE_FAMILY_OF,
     PlannedBeat,
+    beat_supports_animated_chart,
+    beat_supports_big_stat_card,
+    beat_supports_code_ide,
     beat_supports_evidence_card,
     build_deterministic_template_props,
+    can_redirect_beat_to_graphic,
     clean_verified_source,
+    disallowed_templates_for_beat,
+    is_affiliate_or_cta_beat,
+    is_creator_credential_copy,
+    is_credential_beat_text,
     is_generic_broll_query,
     is_low_tier_source,
+    is_valid_big_stat_value,
+    is_valid_chart_props,
+    is_valid_code_ide_props,
+    is_valid_evidence_card_props,
+    is_valid_graphic_copy,
     pick_enabled_template,
 )
 from ..prompts import load_prompt, render_prompt
 from ..providers.base import LLMProvider, extract_json
 from ..providers.broll import has_broll_cliche
 from ..providers.tiering import TaskTier, select_model
+from .judge_checks import find_prompt_meta_leaks, scrub_credential_clauses
 from .scene_image_director import (
     DualPromptResult,
     build_editorial_fallback_prompt,
     classify_setting_archetype,
+    classify_subject_archetype,
     find_cliche_hits,
     find_physical_text_leaks,
     has_human_presence,
     scrub_cliche_phrases,
     scrub_physical_text_cues,
 )
+from .script_generator import scrub_prompt_meta_language
 
 _OPENING_FLUFF_RE = re.compile(
     r"^\s*(?:hey\s+guys|welcome\s+back|what\s+is\s+up|in\s+today'?s\s+video|hello\s+everyone)\b",
@@ -111,6 +127,26 @@ def validate_storyboard_deterministic(
     rotate = bool(getattr(settings, "enforce_shot_type_rotation", True))
     hist_win = int(getattr(settings, "visual_history_window_size", 3))
 
+    creator_bio = str(getattr(settings, "creator_bio", "") or "").strip()
+
+    # 0. Prompt meta-language leak & credential-slide ban across all beats
+    for idx_b, b in enumerate(beats):
+        meta_leaks = find_prompt_meta_leaks(b.spoken_text or "")
+        if meta_leaks:
+            _flag_shot(
+                b.global_index,
+                f"prompt_meta_leak in spoken_text: {', '.join(meta_leaks)}",
+            )
+        if (
+            idx_b > 0
+            and b.visual_type == "programmatic_graphic"
+            and (b.is_credential_beat or is_credential_beat_text(b.spoken_text, creator_bio))
+        ):
+            timeline_issues.append(
+                f"beat {b.global_index} renders personal credentials as a programmatic_graphic slide"
+            )
+            _flag_shot(b.global_index, "personal credential beat forbidden as slide")
+
     # 1. Silent Inline Preview (0:00 - 0:08)
     b0 = beats[0]
     if prog_enabled and b0.visual_type != "programmatic_graphic":
@@ -121,10 +157,12 @@ def validate_storyboard_deterministic(
         _flag_shot(b0.global_index, "opening greeting fluff detected")
 
     for b in beats:
+        is_cred = b.is_credential_beat or is_credential_beat_text(b.spoken_text, creator_bio)
         if (
             b.viewer_start < silent_win
             and prog_enabled
             and ban_kb_open
+            and not is_cred
             and b.visual_type == "ai_image"
         ):
             timeline_issues.append(
@@ -134,14 +172,16 @@ def validate_storyboard_deterministic(
 
     # 2. Peak Hook Window (0:00 - 0:30)
     for b in beats:
+        is_cred = b.is_credential_beat or is_credential_beat_text(b.spoken_text, creator_bio)
         if b.viewer_start < open_win:
-            if ban_kb_open and b.visual_type == "ai_image":
+            if ban_kb_open and not is_cred and b.visual_type == "ai_image":
                 timeline_issues.append(
                     f"beat {b.global_index} at {b.viewer_start:.1f}s violates ban_ken_burns_in_opening"
                 )
                 _flag_shot(b.global_index, "ken_burns ai_image banned in opening peak window")
             if (
                 ban_gen_broll_open
+                and not is_cred
                 and b.visual_type == "broll"
                 and (
                     is_generic_broll_query(b.beat_query, b.spoken_text)
@@ -194,7 +234,7 @@ def validate_storyboard_deterministic(
 
     # 4. Template Props Schema, max_chars, Unverified Source Join & Evidence-Card Guard
     enabled_map = getattr(settings, "enabled_motion_templates", {})
-    max_tpl_dur = float(getattr(settings, "max_template_duration_sec", 8.0) or 8.0)
+    max_tpl_dur = float(getattr(settings, "max_template_duration_sec", 12.5) or 12.5)
     prev_graphic_tpl: str | None = None
     for b in beats:
         if b.visual_type == "broll":
@@ -223,12 +263,16 @@ def validate_storyboard_deterministic(
         if over:
             _flag_shot(b.global_index, f"template_props exceed max_chars ({max_c}): {over}")
 
+        is_plug = b.is_affiliate_or_cta or is_affiliate_or_cta_beat(b.spoken_text)
         prop_src = str((b.template_props or {}).get("source") or "").strip()
-        verified_b_src = clean_verified_source(b.visual_source, settings)
-        if prop_src and is_low_tier_source(prop_src, settings):
+        verified_b_src = "" if is_plug else clean_verified_source(b.visual_source, settings)
+        if prop_src and is_plug:
+            _flag_shot(
+                b.global_index, f"source badge forbidden on affiliate/CTA beat: {prop_src!r}"
+            )
+        elif prop_src and is_low_tier_source(prop_src, settings):
             _flag_shot(b.global_index, f"low-tier source forbidden in SOURCE badge: {prop_src!r}")
         elif prop_src and verified_b_src and prop_src.lower() != verified_b_src.lower():
-            # Allow only when the beat actually carries a verified visual_source matching it.
             if (
                 verified_b_src.lower() not in prop_src.lower()
                 and prop_src.lower() not in verified_b_src.lower()
@@ -239,14 +283,50 @@ def validate_storyboard_deterministic(
                 b.global_index, f"unverified source badge without beat provenance: {prop_src!r}"
             )
 
-        if b.template_id == "evidence_card" and not beat_supports_evidence_card(b, settings):
-            _flag_shot(b.global_index, "evidence_card used without verified source/quote")
+        allowed_txt = f"{b.spoken_text} {b.scene_narration} {b.on_screen_text if b.shot_index == 0 else ''}".strip()
+        if b.template_id == "evidence_card":
+            if not beat_supports_evidence_card(b, settings):
+                _flag_shot(b.global_index, "evidence_card used without verified source/quote")
+            else:
+                ev_ok, ev_err = is_valid_evidence_card_props(b.template_props, b)
+                if not ev_ok:
+                    _flag_shot(b.global_index, ev_err)
+        elif b.template_id == "big_stat_card":
+            val_s = (b.template_props or {}).get("value")
+            if not beat_supports_big_stat_card(b) or not is_valid_big_stat_value(
+                val_s, allowed_txt
+            ):
+                _flag_shot(
+                    b.global_index,
+                    f"big_stat_card value {val_s!r} fails numeric grounding gate",
+                )
+        elif b.template_id == "animated_chart":
+            ch_ok, ch_err = is_valid_chart_props(b.template_props, allowed_txt)
+            if not beat_supports_animated_chart(b) or not ch_ok:
+                _flag_shot(
+                    b.global_index,
+                    f"animated_chart fails numeric grounding gate: {ch_err or 'fewer than 2 real numbers'}",
+                )
+        elif b.template_id == "code_ide_mockup":
+            ide_ok, ide_err = is_valid_code_ide_props(b.template_props)
+            if not beat_supports_code_ide(b) or not ide_ok:
+                _flag_shot(
+                    b.global_index,
+                    f"code_ide_mockup fails topic/pseudocode gate: {ide_err or 'beat is not about code/APIs/SQL'}",
+                )
 
-    # 5 & 6. AI Image Cliche Banlist, Physical Text Leakage, Video-Wide Setting Cap, Human Ratio & Rotation
+        copy_ok, copy_err = is_valid_graphic_copy(
+            b.template_id, b.template_props, b, creator_bio=creator_bio
+        )
+        if not copy_ok:
+            _flag_shot(b.global_index, copy_err)
+
+    # 5 & 6. AI Image Cliche Banlist, Physical Text Leakage, Video-Wide Setting & Subject Caps, Human Ratio & Rotation
     max_arch_repeats = int(getattr(settings, "max_setting_archetype_repeats", 2))
     min_human_ratio = float(getattr(settings, "min_human_presence_ratio", 0.35))
     ai_history: list[dict[str, Any]] = []
     arch_counts: dict[str, int] = {}
+    subj_arch_counts: dict[str, int] = {}
     ai_beats_list = [b for b in beats if b.visual_type == "ai_image"]
     human_hits = 0
     for ai_idx, b in enumerate(ai_beats_list):
@@ -280,11 +360,20 @@ def validate_storyboard_deterministic(
             arch = str(meta.get("setting_archetype") or "") or classify_setting_archetype(
                 cur_setting, b.prompt
             )
+            s_arch = str(meta.get("subject_archetype") or "") or classify_subject_archetype(
+                cur_subj, b.prompt
+            )
             arch_counts[arch] = arch_counts.get(arch, 0) + 1
             if arch_counts[arch] > max_arch_repeats:
                 _flag_shot(
                     b.global_index,
                     f"exceeds video-wide setting archetype cap ({arch!r} count={arch_counts[arch]} > {max_arch_repeats})",
+                )
+            subj_arch_counts[s_arch] = subj_arch_counts.get(s_arch, 0) + 1
+            if subj_arch_counts[s_arch] > max_arch_repeats:
+                _flag_shot(
+                    b.global_index,
+                    f"exceeds video-wide subject archetype cap ({s_arch!r} count={subj_arch_counts[s_arch]} > {max_arch_repeats})",
                 )
             if hist_win > 0 and ai_history:
                 recent = ai_history[-hist_win:]
@@ -397,6 +486,183 @@ class StoryboardCritic:
             self._log.warning("storyboard_critic_llm_skipped", error=str(exc))
             return {}
 
+    def audit_and_repair_graphics_props(
+        self, beats: list[PlannedBeat], *, video_title: str = ""
+    ) -> list[str]:
+        """Validate and auto-repair all ``programmatic_graphic`` templates and props (including post-LLM
+        prop authoring and 429 fallback promotions) so zero dummy charts, N/A cards, toy pseudocode,
+        or self-quoted affiliate evidence cards ever reach Playwright rendering."""
+        creator_bio = str(getattr(self._settings, "creator_bio", "") or "").strip()
+        repairs: list[str] = []
+        prev_tid: str | None = None
+        usage_so_far: dict[str, int] = {}
+
+        for idx_b, b in enumerate(beats):
+            if find_prompt_meta_leaks(b.spoken_text or ""):
+                b.spoken_text = scrub_prompt_meta_language(b.spoken_text)
+                if b.scene_narration:
+                    b.scene_narration = scrub_prompt_meta_language(b.scene_narration)
+                repairs.append(f"scrubbed prompt meta-language on beat {b.global_index}")
+
+            if b.visual_type != "programmatic_graphic":
+                continue
+
+            is_cred = b.is_credential_beat or is_credential_beat_text(b.spoken_text, creator_bio)
+            if is_cred and idx_b > 0:
+                b.is_credential_beat = True
+                b.visual_type = "broll" if b.broll_url else "ai_image"
+                b.template_id = None
+                b.template_props = None
+                if b.visual_type == "ai_image" and not b.prompt:
+                    fb = build_editorial_fallback_prompt(
+                        scrub_credential_clauses(b.spoken_text, creator_bio) or b.beat_query,
+                        b.shot_type or "wide_environment",
+                        self._settings,
+                    )
+                    b.prompt = fb.prompt
+                    b.visual_meta = fb.visual_meta
+                repairs.append(f"demoted credential beat {b.global_index} off slide")
+                continue
+
+            is_plug = b.is_affiliate_or_cta or is_affiliate_or_cta_beat(b.spoken_text)
+            if is_plug and b.visual_source:
+                b.visual_source = ""
+                b.source_snippet = ""
+
+            disallowed = (
+                () if b.is_comment_friction else disallowed_templates_for_beat(b, self._settings)
+            )
+            subset = (
+                ("rubric_checklist",)
+                if b.is_comment_friction
+                else (HOOK_TEMPLATES if idx_b == 0 else None)
+            )
+            tid = b.template_id or pick_enabled_template(
+                "split_comparison",
+                self._settings,
+                previous_template=prev_tid,
+                allowed_subset=subset,
+                usage_counts=usage_so_far,
+                disallowed=disallowed,
+            )
+
+            allowed_txt = f"{b.spoken_text} {b.scene_narration} {b.on_screen_text if b.shot_index == 0 else ''}".strip()
+            props_invalid_reason = ""
+            if tid in disallowed:
+                props_invalid_reason = f"template {tid} disallowed for beat"
+            elif tid == "evidence_card":
+                ok_ev, err_ev = is_valid_evidence_card_props(b.template_props, b)
+                if not ok_ev:
+                    props_invalid_reason = err_ev
+            elif tid == "big_stat_card":
+                val_s = (b.template_props or {}).get("value")
+                if not is_valid_big_stat_value(val_s, allowed_txt):
+                    props_invalid_reason = f"invalid big_stat_card value={val_s!r}"
+            elif tid == "animated_chart":
+                ok_ch, err_ch = is_valid_chart_props(b.template_props, allowed_txt)
+                if not ok_ch:
+                    props_invalid_reason = err_ch
+            elif tid == "code_ide_mockup":
+                ok_ide, err_ide = is_valid_code_ide_props(b.template_props)
+                if not ok_ide:
+                    props_invalid_reason = err_ide
+
+            if not props_invalid_reason and tid and b.template_props:
+                ok_copy, err_copy = is_valid_graphic_copy(
+                    tid,
+                    b.template_props,
+                    b,
+                    video_title=video_title,
+                    creator_bio=creator_bio,
+                )
+                if not ok_copy:
+                    b.template_props = build_deterministic_template_props(
+                        tid, b, settings=self._settings, video_title=video_title
+                    )
+                    repairs.append(
+                        f"repaired broken graphic copy on beat {b.global_index} ({err_copy})"
+                    )
+                    # If even deterministic props carry credential copy (e.g. pure bio beat), demote off slide.
+                    if idx_b > 0 and is_creator_credential_copy(b.template_props, creator_bio)[0]:
+                        b.visual_type = "broll" if b.broll_url else "ai_image"
+                        b.template_id = None
+                        b.template_props = None
+                        fb = build_editorial_fallback_prompt(
+                            scrub_credential_clauses(b.spoken_text, creator_bio) or b.beat_query,
+                            b.shot_type or "wide_environment",
+                            self._settings,
+                        )
+                        b.prompt = b.prompt or fb.prompt
+                        b.visual_meta = b.visual_meta or fb.visual_meta
+                        repairs.append(
+                            f"demoted residual credential slide on beat {b.global_index}"
+                        )
+                        continue
+
+            need_rotate = bool(
+                tid
+                and prev_tid
+                and not b.is_comment_friction
+                and (
+                    tid == prev_tid
+                    or (
+                        TEMPLATE_FAMILY_OF.get(tid) == "comparison_rubric"
+                        and TEMPLATE_FAMILY_OF.get(prev_tid) == "comparison_rubric"
+                    )
+                )
+            )
+
+            if props_invalid_reason or need_rotate:
+                extra_block = tuple(
+                    {*disallowed, *((tid,) if props_invalid_reason and tid else ())}
+                )
+                alt_tid = pick_enabled_template(
+                    "split_comparison" if props_invalid_reason else (tid or "architecture_flow"),
+                    self._settings,
+                    previous_template=prev_tid,
+                    allowed_subset=subset,
+                    usage_counts=usage_so_far,
+                    disallowed=extra_block,
+                )
+                if alt_tid and (props_invalid_reason or alt_tid != tid):
+                    tid = alt_tid
+                    b.template_props = build_deterministic_template_props(
+                        tid, b, settings=self._settings, video_title=video_title
+                    )
+                    repairs.append(
+                        f"re-routed graphic on beat {b.global_index} to {tid} ({props_invalid_reason or 'adjacent repeat'})"
+                    )
+
+            if tid:
+                _, _, max_c = self._settings.template_spec(tid)
+                b.template_id = tid
+                raw_p = dict(b.template_props or {})
+                verified_src = (
+                    "" if is_plug else clean_verified_source(b.visual_source, self._settings)
+                )
+                cur_src = str(raw_p.get("source") or "").strip()
+                if cur_src and is_plug:
+                    raw_p["source"] = ""
+                    repairs.append(f"stripped source badge on affiliate/CTA beat {b.global_index}")
+                elif cur_src and is_low_tier_source(cur_src, self._settings):
+                    raw_p["source"] = ""
+                    repairs.append(f"stripped low-tier source on beat {b.global_index}")
+                elif cur_src and not verified_src and len(beats) >= 6:
+                    raw_p["source"] = ""
+                    repairs.append(f"stripped unverified source on beat {b.global_index}")
+                elif (
+                    cur_src
+                    and verified_src
+                    and verified_src.lower() not in cur_src.lower()
+                    and cur_src.lower() not in verified_src.lower()
+                ):
+                    raw_p["source"] = verified_src
+                    repairs.append(f"normalized source badge on beat {b.global_index}")
+                b.template_props = validate_template_props(tid, raw_p, max_chars=max_c)
+                usage_so_far[tid] = usage_so_far.get(tid, 0) + 1
+                prev_tid = tid
+        return repairs
+
     def audit_and_repair(
         self,
         beats: list[PlannedBeat],
@@ -422,11 +688,16 @@ class StoryboardCritic:
         rotate = bool(getattr(self._settings, "enforce_shot_type_rotation", True))
         max_retries = int(getattr(self._settings, "critic_max_retries", 2))
 
+        creator_bio = str(getattr(self._settings, "creator_bio", "") or "").strip()
         # Step 1: Deterministic structural & template_props clamp pass.
         if prog_enabled:
             if beats[0].visual_type != "programmatic_graphic":
+                dis0 = disallowed_templates_for_beat(beats[0], self._settings)
                 tid = pick_enabled_template(
-                    "big_stat_card", self._settings, allowed_subset=HOOK_TEMPLATES
+                    "big_stat_card" if "big_stat_card" not in dis0 else "split_comparison",
+                    self._settings,
+                    allowed_subset=HOOK_TEMPLATES,
+                    disallowed=dis0,
                 )
                 if tid:
                     beats[0].visual_type = "programmatic_graphic"
@@ -437,9 +708,20 @@ class StoryboardCritic:
                     repairs.append("promoted beat 0 to programmatic_graphic for silent preview")
 
             for b in beats:
-                if b.viewer_start < open_win and ban_kb_open and b.visual_type == "ai_image":
+                is_cred = b.is_credential_beat or is_credential_beat_text(
+                    b.spoken_text, creator_bio
+                )
+                if (
+                    b.viewer_start < open_win
+                    and ban_kb_open
+                    and not is_cred
+                    and b.visual_type == "ai_image"
+                ):
+                    dis_b = disallowed_templates_for_beat(b, self._settings)
                     tid = pick_enabled_template(
-                        b.preferred_template or "split_comparison", self._settings
+                        b.preferred_template or "split_comparison",
+                        self._settings,
+                        disallowed=dis_b,
                     )
                     if tid:
                         b.visual_type = "programmatic_graphic"
@@ -451,20 +733,24 @@ class StoryboardCritic:
                             f"promoted opening beat {b.global_index} off banned ai_image"
                         )
 
-            # Repair any anchor gap > anchor_max
             last_end = 0.0
             for b in beats:
                 if b.visual_type == "programmatic_graphic":
                     last_end = b.viewer_end
                     continue
+                is_cred = b.is_credential_beat or is_credential_beat_text(
+                    b.spoken_text, creator_bio
+                )
+                if is_cred or b.is_affiliate_or_cta:
+                    continue
                 if b.viewer_end - last_end > anchor_max:
-                    can_ev = beat_supports_evidence_card(b, self._settings)
-                    disallowed = () if can_ev else ("evidence_card",)
+                    dis_b = disallowed_templates_for_beat(b, self._settings)
+                    can_ev = "evidence_card" not in dis_b
                     tid = pick_enabled_template(
                         b.preferred_template
                         or ("evidence_card" if can_ev else "architecture_flow"),
                         self._settings,
-                        disallowed=disallowed,
+                        disallowed=dis_b,
                     )
                     if tid:
                         b.visual_type = "programmatic_graphic"
@@ -475,83 +761,12 @@ class StoryboardCritic:
                         last_end = b.viewer_end
                         repairs.append(f"inserted periodic anchor on beat {b.global_index}")
 
-            # Re-validate / auto-clamp all template_props, strip unverified/low-tier sources,
-            # prevent non-quote evidence_cards, and break back-to-back template repeats.
-            prev_tid: str | None = None
-            usage_so_far: dict[str, int] = {}
-            for idx_b, b in enumerate(beats):
-                if b.visual_type != "programmatic_graphic":
-                    continue
-                can_ev = beat_supports_evidence_card(b, self._settings)
-                disallowed = () if can_ev else ("evidence_card",)
-                tid = b.template_id or pick_enabled_template(
-                    "big_stat_card", self._settings, disallowed=disallowed
-                )
-                if tid == "evidence_card" and not can_ev:
-                    tid = pick_enabled_template(
-                        "architecture_flow",
-                        self._settings,
-                        previous_template=prev_tid,
-                        usage_counts=usage_so_far,
-                        disallowed=("evidence_card",),
-                    )
-                    b.template_props = build_deterministic_template_props(
-                        tid or "big_stat_card", b, settings=self._settings, video_title=video_title
-                    )
-                    repairs.append(
-                        f"re-routed unquoted evidence_card on beat {b.global_index} to {tid}"
-                    )
-                elif (
-                    tid
-                    and prev_tid
-                    and not b.is_comment_friction
-                    and (
-                        tid == prev_tid
-                        or (
-                            TEMPLATE_FAMILY_OF.get(tid) == "comparison_rubric"
-                            and TEMPLATE_FAMILY_OF.get(prev_tid) == "comparison_rubric"
-                        )
-                    )
-                ):
-                    alt_tid = pick_enabled_template(
-                        tid,
-                        self._settings,
-                        previous_template=prev_tid,
-                        allowed_subset=HOOK_TEMPLATES if idx_b == 0 else None,
-                        usage_counts=usage_so_far,
-                        disallowed=disallowed,
-                    )
-                    if alt_tid and alt_tid != tid:
-                        tid = alt_tid
-                        b.template_props = build_deterministic_template_props(
-                            tid, b, settings=self._settings, video_title=video_title
-                        )
-                        repairs.append(
-                            f"rotated adjacent template on beat {b.global_index} to {tid}"
-                        )
-                if tid:
-                    _, _, max_c = self._settings.template_spec(tid)
-                    b.template_id = tid
-                    raw_p = dict(b.template_props or {})
-                    verified_src = clean_verified_source(b.visual_source, self._settings)
-                    cur_src = str(raw_p.get("source") or "").strip()
-                    if cur_src and is_low_tier_source(cur_src, self._settings):
-                        raw_p["source"] = ""
-                        repairs.append(f"stripped low-tier source on beat {b.global_index}")
-                    elif cur_src and not verified_src and len(beats) >= 6:
-                        raw_p["source"] = ""
-                        repairs.append(f"stripped unverified source on beat {b.global_index}")
-                    elif (
-                        cur_src
-                        and verified_src
-                        and verified_src.lower() not in cur_src.lower()
-                        and cur_src.lower() not in verified_src.lower()
-                    ):
-                        raw_p["source"] = verified_src
-                        repairs.append(f"normalized source badge on beat {b.global_index}")
-                    b.template_props = validate_template_props(tid, raw_p, max_chars=max_c)
-                    usage_so_far[tid] = usage_so_far.get(tid, 0) + 1
-                    prev_tid = tid
+            repairs.extend(self.audit_and_repair_graphics_props(beats, video_title=video_title))
+        else:
+            for b in beats:
+                if find_prompt_meta_leaks(b.spoken_text or ""):
+                    b.spoken_text = scrub_prompt_meta_language(b.spoken_text)
+                    repairs.append(f"scrubbed prompt meta-language on beat {b.global_index}")
 
         # Normalize AI shot rotation before auditing prompts.
         if rotate:
@@ -602,9 +817,16 @@ class StoryboardCritic:
                 regen = regenerate_shot_fn(target_b, reason_text, prior_hist)
                 if regen is None:
                     continue
-                if regen.redirect_to_graphic and prog_enabled:
+                if (
+                    regen.redirect_to_graphic
+                    and prog_enabled
+                    and can_redirect_beat_to_graphic(beats, target_b.global_index, self._settings)
+                ):
+                    dis_t = disallowed_templates_for_beat(target_b, self._settings)
                     tid = pick_enabled_template(
-                        regen.suggested_template or "evidence_card", self._settings
+                        regen.suggested_template or "architecture_flow",
+                        self._settings,
+                        disallowed=dis_t,
                     )
                     if tid:
                         target_b.visual_type = "programmatic_graphic"
@@ -649,6 +871,7 @@ class StoryboardCritic:
             if any(
                 "repeats recent visual_history" in r
                 or "exceeds video-wide setting archetype" in r
+                or "exceeds video-wide subject archetype" in r
                 or "human presence required" in r
                 or "missing structured" in r
                 or "empty" in r

@@ -10,18 +10,13 @@ from .provenance import Provenance
 
 
 class VisualShot(BaseModel):
-    """One B-roll clip covering a single beat within a scene (finer-grained than one clip/scene)."""
+    """One B-roll clip, programmatic motion graphic, or generated AI still covering a single beat."""
 
-    path: str  # assets/scenes/scene_<n>_shot_<k>.mp4
+    path: str  # assets/scenes/scene_<n>_shot_<k>.{mp4|png}
     duration_sec: float
     source: str  # pexels | pixabay | stock | programmatic_graphic | google | card
     query: str  # the shot description used to find it
     prompt: str = ""  # for a GENERATED shot: the exact image prompt used (blank for stock clips)
-    # For a DRAWN shot: the exact spec that produced the chart. Without this a chart can only ever
-    # be redrawn by re-asking the LLM, which returns DIFFERENT content -- so a purely cosmetic
-    # layout fix would silently rewrite what the chart says. Keeping it makes a redraw free, exact
-    # and hand-editable.
-    diagram: dict | None = None
     # 3-tier visual router & motion-graphics metadata (backward-compatible defaults for older runs).
     visual_type: Literal["programmatic_graphic", "broll", "ai_image"] = "ai_image"
     override_to_graphic: bool = False
@@ -34,8 +29,8 @@ class VisualShot(BaseModel):
 class SceneVisual(BaseModel):
     scene_index: int
     kind: Literal["image", "broll"]
-    path: str  # assets/scenes/scene_<n>.{png|mp4}
-    source: str  # openai | stability | pexels | card
+    path: str  # assets/scenes/scene_<n>_shot_0.{png|mp4}
+    source: str  # google | pexels | pixabay | programmatic_graphic | card
     prompt_or_query: str
     on_screen_text: str | None = None  # caption / source citation to burn onto the frame
     sfx: str | None = None  # sound-effect keyword to mix at this scene's start

@@ -4,7 +4,7 @@ Prompts live as plain `.txt` files under `prompts/` and are loaded by `load_prom
 
 > **Cost & tiering note:** the Script Generator (§15.2) and Researcher use the `HEAVY` model tier; high-frequency or mechanical passes — the Judge, Instruction Planner, Pronunciation Director, B-Roll Director, Motion-Graphics Director, Dual-Channel Scene Image Director, Storyboard Critic, and Thumbnail Refiner — run on the cheap `LIGHT` tier (`temperature=0.0–0.35`). **FakeLLM invariant:** test harness `FakeLLMProvider` routes judge responses on `"judge" in system.lower()`, so **no non-judge prompt file may ever contain the word `"judge"`** (use `"reviewer"` / `"auditor"`).
 
-### 15.1 Active prompt files (17)
+### 15.1 Active prompt files (16)
 | File | Component | Tier / When used |
 |------|-----------|------------------|
 | `script_generator.system.txt` | Agent 2 (`ScriptGenerator`) | `HEAVY` · every run |
@@ -16,7 +16,6 @@ Prompts live as plain `.txt` files under `prompts/` and are loaded by `load_prom
 | `affiliate_queries.system.txt` | Orchestrator affiliate book search | `LIGHT` · `AFFILIATE_ENABLED=true` |
 | `pronunciation.system.txt` | Agent 4.5 (`PronunciationDirector`) | `LIGHT` (`temp=0`) · `PRONUNCIATION_LLM_ENABLED=true` |
 | `broll_director.system.txt` | Agent 5.5 (`BrollDirector`) | `LIGHT` · `BROLL_DIRECTOR_ENABLED=true` |
-| `scene_image_director.system.txt` | Agent 5.7 legacy batch fallback | `LIGHT` · when `ENABLE_PROGRAMMATIC_GRAPHICS=false` |
 | `scene_image_director_dual.system.txt` | Agent 5.7 (`compose_dual`) | `LIGHT` · dual-channel anti-collapse AI stills |
 | `motion_graphics_director.system.txt` | `visual_router.author_motion_graphics_props` | `LIGHT` · batched props for the 7 dark-mode templates |
 | `storyboard_critic.system.txt` | `StoryboardCritic` | `LIGHT` (`temp=0`) · pre-render storyboard audit |

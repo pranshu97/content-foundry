@@ -45,6 +45,17 @@ def clamp_text(value: Any, max_chars: int, *, preserve_newlines: bool = False) -
         return text
     if max_chars <= 3:
         return text[:max_chars]
+    if not preserve_newlines:
+        # Prefer keeping complete sentence(s) inside max_chars over mid-sentence "..." truncation.
+        prefix = text[: max_chars + 1]
+        sent_end = -1
+        for m in re.finditer(r"[.!?](?=\s|$)", prefix):
+            if m.end() <= max_chars:
+                sent_end = m.end()
+        if sent_end >= max(16, max_chars // 3):
+            cand = text[:sent_end].strip()
+            if len(cand.split()) >= 3:
+                return cand
     budget = max_chars - 3
     cut = text[:budget].rstrip()
     last_space = cut.rfind(" ")
@@ -166,6 +177,60 @@ def _polarity_tone(polarity: str) -> str:
     if polarity == "negative":
         return "crimson"
     return "sky"
+
+
+_CURRENCY_PREFIXES = ("$", "€", "£", "¥")
+_MAGNITUDE_UNITS: dict[str, tuple[float, str]] = {
+    "k": (1_000.0, "K"),
+    "thousand": (1_000.0, "K"),
+    "m": (1_000_000.0, "M"),
+    "million": (1_000_000.0, "M"),
+    "b": (1_000_000_000.0, "B"),
+    "billion": (1_000_000_000.0, "B"),
+}
+
+
+def format_chart_value(value: float, y_unit: str = "") -> str:
+    """Format a chart axis/bar number cleanly without unit-multiplier bugs like ``60000k``.
+
+    - Places currency prefixes (``$``, ``€``, ``£``) before the digits (``$60K``, ``-$5K``).
+    - If ``y_unit`` is a magnitude suffix (``k``/``K``, ``M``, ``B``) AND ``abs(value) >= divisor``,
+      divides ``value`` by ``divisor`` first so ``(60000, "k")`` renders ``"60K"`` instead of ``"60000k"``.
+    - If ``y_unit`` is empty (or currency-only) and ``abs(value) >= 1000``, compacts automatically
+      to ``K`` / ``M`` / ``B``.
+    """
+    u = (y_unit or "").strip()
+    sign = "-" if value < 0 else ""
+    av = abs(float(value))
+
+    prefix = ""
+    if u and u[0] in _CURRENCY_PREFIXES:
+        prefix = u[0]
+        u = u[1:].strip()
+
+    u_low = u.lower()
+    suffix = u
+    if u_low in _MAGNITUDE_UNITS:
+        div, canon = _MAGNITUDE_UNITS[u_low]
+        suffix = canon
+        if av >= div:
+            av /= div
+    elif not u:
+        if av >= 1_000_000_000.0:
+            av /= 1_000_000_000.0
+            suffix = "B"
+        elif av >= 1_000_000.0:
+            av /= 1_000_000.0
+            suffix = "M"
+        elif av >= 1_000.0:
+            av /= 1_000.0
+            suffix = "K"
+
+    if abs(av - round(av)) < 1e-6 or av >= 100.0:
+        num_s = f"{round(av):d}"
+    else:
+        num_s = f"{av:.1f}".rstrip("0").rstrip(".")
+    return f"{sign}{prefix}{num_s}{suffix}"
 
 
 # --------------------------------------------------------------------------- prop normalization
@@ -393,6 +458,7 @@ def validate_template_props(
         callout_label = clamp_text(raw.get("callout_label") or "", 32)
         callout_value = clamp_text(raw.get("callout_value") or "", 24)
         source = _clean_source_prop(raw.get("source"), max_chars)
+        series: list[dict[str, Any]] = []
 
         if "items" in raw and isinstance(raw["items"], list) and raw["items"]:
             items = [x for x in raw["items"] if isinstance(x, dict)][:6]
@@ -438,6 +504,28 @@ def validate_template_props(
         if not x_labels:
             x_labels = ["T1", "T2", "T3"]
             series = [{"name": "Metric", "values": [10.0, 25.0, 40.0]}]
+
+        # Normalize unit-multiplier collisions (e.g. values=[60000, 3000] + y_unit="k" -> [60, 3] + "K")
+        # so neither axis ticks nor bar labels ever render "60000k" (60 million).
+        u_clean = y_unit.strip()
+        u_prefix = ""
+        u_rest = u_clean
+        if u_rest and u_rest[0] in _CURRENCY_PREFIXES:
+            u_prefix = u_rest[0]
+            u_rest = u_rest[1:].strip()
+        if u_rest.lower() in _MAGNITUDE_UNITS:
+            div, canon = _MAGNITUDE_UNITS[u_rest.lower()]
+            max_abs = max((abs(v) for s in series for v in s["values"]), default=0.0)
+            y_unit = f"{u_prefix}{canon}"
+            if max_abs >= div:
+                series = [
+                    {
+                        "name": s["name"],
+                        "values": [round(v / div, 3) for v in s["values"]],
+                    }
+                    for s in series
+                ]
+
         return {
             "chart_type": chart_type,
             "title": title,
@@ -923,11 +1011,11 @@ def build_template_html(
         body = f"""
         <div id="stat-shell" class="card-shell stat-card" data-check-overflow>
           <div class="stat-top">
-            <div class="eyebrow" style="color:{fg_col}">{html.escape(p['eyebrow'])}</div>
+            <div class="eyebrow" style="color:{fg_col}">{html.escape(p["eyebrow"])}</div>
             {trend_html}
           </div>
-          <div id="stat-val" class="stat-hero" data-fit data-min-px="64" data-check-overflow>{html.escape(p['value'])}</div>
-          <div id="stat-lbl" class="stat-label" data-fit data-min-px="24" data-check-overflow>{html.escape(p['label'])}</div>
+          <div id="stat-val" class="stat-hero" data-fit data-min-px="64" data-check-overflow>{html.escape(p["value"])}</div>
+          <div id="stat-lbl" class="stat-label" data-fit data-min-px="24" data-check-overflow>{html.escape(p["label"])}</div>
           {sub_html}
         </div>
         """
@@ -1032,10 +1120,10 @@ def build_template_html(
         <div id="ev-shell" class="card-shell ev-card" data-check-overflow>
           <div class="ev-header">
             <div>
-              <div class="eyebrow" style="color:var(--amber);margin-bottom:6px">{html.escape(p['tag'])}</div>
-              <div class="ev-pub" data-fit data-min-px="18" data-check-overflow>{html.escape(p['publication'])}</div>
+              <div class="eyebrow" style="color:var(--amber);margin-bottom:6px">{html.escape(p["tag"])}</div>
+              <div class="ev-pub" data-fit data-min-px="18" data-check-overflow>{html.escape(p["publication"])}</div>
             </div>
-            <div class="ev-date">{html.escape(p['date_header'])}</div>
+            <div class="ev-date">{html.escape(p["date_header"])}</div>
           </div>
           <div id="ev-body" class="ev-quote" data-fit data-min-px="22" data-check-overflow>&ldquo;{excerpt_html}&rdquo;</div>
         </div>
@@ -1102,14 +1190,14 @@ def build_template_html(
         """
         body = f"""
         <div class="cmp-wrap" data-check-overflow>
-          <div id="cmp-title" class="cmp-top-title" data-fit data-min-px="22" data-check-overflow>{html.escape(p['title'])}</div>
+          <div id="cmp-title" class="cmp-top-title" data-fit data-min-px="22" data-check-overflow>{html.escape(p["title"])}</div>
           <div class="cmp-grid">
             <div id="cmp-left" class="card-shell cmp-col cmp-col-l" data-check-overflow>
-              <div class="cmp-hdr cmp-hdr-l" data-fit data-min-px="16" data-check-overflow>{html.escape(p['left_header'])}</div>
+              <div class="cmp-hdr cmp-hdr-l" data-fit data-min-px="16" data-check-overflow>{html.escape(p["left_header"])}</div>
               {left_rows}
             </div>
             <div id="cmp-right" class="card-shell cmp-col cmp-col-r" data-check-overflow>
-              <div class="cmp-hdr cmp-hdr-r" data-fit data-min-px="16" data-check-overflow>{html.escape(p['right_header'])}</div>
+              <div class="cmp-hdr cmp-hdr-r" data-fit data-min-px="16" data-check-overflow>{html.escape(p["right_header"])}</div>
               {right_rows}
             </div>
           </div>
@@ -1166,9 +1254,9 @@ def build_template_html(
             """
             body = f"""
             <div id="disc-shell" class="card-shell disc-card" data-check-overflow>
-              <div class="eyebrow" style="color:var(--amber)">{html.escape(p['eyebrow'])}</div>
-              <div id="disc-claim" class="disc-claim" data-fit data-min-px="22" data-check-overflow>{html.escape(p['claim'])}</div>
-              <div id="disc-q" class="disc-q" data-fit data-min-px="30" data-check-overflow>{html.escape(p['question'])}</div>
+              <div class="eyebrow" style="color:var(--amber)">{html.escape(p["eyebrow"])}</div>
+              <div id="disc-claim" class="disc-claim" data-fit data-min-px="22" data-check-overflow>{html.escape(p["claim"])}</div>
+              <div id="disc-q" class="disc-q" data-fit data-min-px="30" data-check-overflow>{html.escape(p["question"])}</div>
               <div id="disc-pills" class="disc-row">{pills}</div>
             </div>
             """
@@ -1209,7 +1297,7 @@ def build_template_html(
                 f"{det_html}"
                 f"</div>"
                 f'<div class="rub-badge" style="color:{fg_c};background:{bg_c};border-color:{bd_c}">'
-                f'{html.escape(item["status"])}</div>'
+                f"{html.escape(item['status'])}</div>"
                 f"</div>"
             )
         css = """
@@ -1234,10 +1322,10 @@ def build_template_html(
         body = f"""
         <div class="rub-wrap" data-check-overflow>
           <div>
-            <div class="eyebrow" style="margin-bottom:6px">{html.escape(p['eyebrow'])}</div>
-            <div id="rub-title" class="rub-title" data-fit data-min-px="22" data-check-overflow>{html.escape(p['title'])}</div>
+            <div class="eyebrow" style="margin-bottom:6px">{html.escape(p["eyebrow"])}</div>
+            <div id="rub-title" class="rub-title" data-fit data-min-px="22" data-check-overflow>{html.escape(p["title"])}</div>
           </div>
-          <div class="rub-list">{''.join(rows_html)}</div>
+          <div class="rub-list">{"".join(rows_html)}</div>
         </div>
         """
         js = """
@@ -1281,12 +1369,12 @@ def build_template_html(
             frac = g / 4.0
             gy = pt + ch * (1.0 - frac)
             gv = min_v + (max_v - min_v) * frac
-            lbl_num = f"{gv:.0f}" if abs(gv) >= 10 or gv == int(gv) else f"{gv:.1f}"
+            lbl_str = format_chart_value(gv, p["y_unit"])
             grid_svg.append(
                 f'<line x1="{pl}" y1="{gy:.1f}" x2="{svg_w - pr}" y2="{gy:.1f}" '
                 f'stroke="rgba(148,163,184,0.16)" stroke-width="1.5" />'
                 f'<text x="{pl - 16}" y="{gy + 6:.1f}" text-anchor="end" fill="#94A3B8" '
-                f'font-family="Consolas, monospace" font-size="18">{html.escape(lbl_num + p["y_unit"])}</text>'
+                f'font-family="Consolas, monospace" font-size="18">{html.escape(lbl_str)}</text>'
             )
 
         colors = ["#38BDF8", "#10B981"]
@@ -1333,14 +1421,14 @@ def build_template_html(
                 by = min(zero_y, vy)
                 is_hl = i == p["highlight_index"] or (p["highlight_index"] < 0 and i == n_x - 1)
                 col = "#10B981" if is_hl else "#38BDF8"
-                v_str = f"{v:.0f}" if abs(v) >= 10 or v == int(v) else f"{v:.1f}"
+                v_lbl = format_chart_value(v, p["y_unit"])
                 shapes_svg.append(
                     f'<rect class="chart-bar" data-i="{i}" data-y="{by:.1f}" data-h="{bh:.1f}" '
                     f'data-zy="{zero_y:.1f}" x="{cx - bar_w / 2:.1f}" y="{by:.1f}" '
                     f'width="{bar_w:.1f}" height="{bh:.1f}" rx="8" fill="{col}" />'
                     f'<text class="chart-val" data-i="{i}" x="{cx:.1f}" y="{max(22.0, by - 12):.1f}" '
                     f'text-anchor="middle" fill="{col}" font-family="Consolas, monospace" '
-                    f'font-weight="700" font-size="20">{html.escape(v_str + p["y_unit"])}</text>'
+                    f'font-weight="700" font-size="20">{html.escape(v_lbl)}</text>'
                     f'<text x="{cx:.1f}" y="{svg_h - 18}" text-anchor="middle" fill="#CBD5E1" '
                     f'font-family="Segoe UI, sans-serif" font-weight="600" font-size="20">{html.escape(xl)}</text>'
                 )
@@ -1349,7 +1437,7 @@ def build_template_html(
         if len(series) > 1:
             leg_items = "".join(
                 f'<span class="leg-item"><span class="leg-swatch" style="background:{colors[i % 2]}"></span>'
-                f'{html.escape(s["name"])}</span>'
+                f"{html.escape(s['name'])}</span>"
                 for i, s in enumerate(series)
             )
             legend_html = f'<div class="leg-row">{leg_items}</div>'
@@ -1384,14 +1472,14 @@ def build_template_html(
           <div class="chart-hdr">
             <div>
               <div class="eyebrow" style="margin-bottom:4px">DATA TELEMETRY</div>
-              <div class="chart-title" data-fit data-min-px="20" data-check-overflow>{html.escape(p['title'])}</div>
+              <div class="chart-title" data-fit data-min-px="20" data-check-overflow>{html.escape(p["title"])}</div>
             </div>
             <div style="display:flex;align-items:center;gap:20px">{legend_html}{callout_html}</div>
           </div>
           <div class="chart-svg-wrap">
             <svg class="chart-svg" viewBox="0 0 {svg_w} {svg_h}">
-              {''.join(grid_svg)}
-              {''.join(shapes_svg)}
+              {"".join(grid_svg)}
+              {"".join(shapes_svg)}
             </svg>
           </div>
         </div>
@@ -1452,7 +1540,7 @@ def build_template_html(
             for i, node in enumerate(nodes):
                 det = (
                     f'<div class="arch-det" data-fit data-min-px="14" data-check-overflow>'
-                    f'{html.escape(node["detail"])}</div>'
+                    f"{html.escape(node['detail'])}</div>"
                     if node["detail"]
                     else ""
                 )
@@ -1479,7 +1567,7 @@ def build_template_html(
                     step = offset + j
                     det = (
                         f'<div class="arch-det" data-fit data-min-px="14" data-check-overflow>'
-                        f'{html.escape(nd["detail"])}</div>'
+                        f"{html.escape(nd['detail'])}</div>"
                         if nd["detail"]
                         else ""
                     )
@@ -1537,7 +1625,7 @@ def build_template_html(
         <div id="arch-shell" class="arch-wrap" data-check-overflow>
           <div>
             <div class="eyebrow" style="margin-bottom:6px">SYSTEM TOPOLOGY</div>
-            <div class="arch-title" data-fit data-min-px="22" data-check-overflow>{html.escape(p['title'])}</div>
+            <div class="arch-title" data-fit data-min-px="22" data-check-overflow>{html.escape(p["title"])}</div>
             {sub_html}
           </div>
           {flow_body}
@@ -1581,7 +1669,7 @@ def build_template_html(
     hl_set = set(p["highlight_lines"])
     file_rows = "".join(
         f'<div class="ide-file{" ide-file-active" if f == p["filename"] else ""}" data-check-overflow>'
-        f'{html.escape(f)}</div>'
+        f"{html.escape(f)}</div>"
         for f in p["files"]
     )
     code_rows = []
@@ -1681,8 +1769,8 @@ def build_template_html(
           <span class="ide-dot" style="background:#FFBD2E"></span>
           <span class="ide-dot" style="background:#27C93F"></span>
         </div>
-        <div class="ide-tab">{html.escape(p['filename'])}</div>
-        <div style="font-family:var(--font-mono);font-size:14px;color:var(--fg-muted)">{html.escape(p['language'].upper())}</div>
+        <div class="ide-tab">{html.escape(p["filename"])}</div>
+        <div style="font-family:var(--font-mono);font-size:14px;color:var(--fg-muted)">{html.escape(p["language"].upper())}</div>
       </div>
       <div class="ide-body">
         <div class="ide-tree">
@@ -1690,13 +1778,13 @@ def build_template_html(
           {file_rows}
         </div>
         <div id="ide-editor" class="ide-editor" data-fit data-min-px="14" data-check-overflow>
-          {''.join(code_rows)}
+          {"".join(code_rows)}
         </div>
         {side_html}
       </div>
       <div class="ide-statusbar">
-        <span>UTF-8 // LF // {len(p['code_lines'])} LINES</span>
-        <span id="ide-status" class="ide-status-pill">{html.escape(p['status_text'])}</span>
+        <span>UTF-8 // LF // {len(p["code_lines"])} LINES</span>
+        <span id="ide-status" class="ide-status-pill">{html.escape(p["status_text"])}</span>
       </div>
     </div>
     """

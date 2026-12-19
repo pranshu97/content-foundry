@@ -13,7 +13,6 @@ from typing import Any
 from ..logging import get_logger
 from ..models import Provenance, SceneVisual, Script, VisualPackage, VisualShot, VoiceoverAsset
 from ..production.captions import write_srt
-from ..production.diagram import render_diagram
 from ..providers.broll import _STOCK_FILLER
 
 _THUMB_REL = "assets/thumbnail.png"
@@ -47,6 +46,74 @@ _CUT_PACE = {
 }
 
 
+def is_chroma_key_rgb24(raw_rgb: bytes, *, threshold: float = 0.25) -> bool:
+    """True when >= ``threshold`` of RGB24 pixels are saturated chroma-key green (`#00FF00`) or blue (`#0000FF`)."""
+    n_pixels = len(raw_rgb) // 3
+    if n_pixels <= 0:
+        return False
+    keyed = 0
+    for idx in range(0, n_pixels * 3, 3):
+        r, g, b = raw_rgb[idx], raw_rgb[idx + 1], raw_rgb[idx + 2]
+        if (g > 170 and (g - max(r, b)) > 80) or (b > 180 and (b - max(r, g)) > 95 and r < 45):
+            keyed += 1
+    return (keyed / n_pixels) >= threshold
+
+
+def _is_chroma_key_mp4(data: bytes, ffmpeg_path: str = "ffmpeg") -> bool:  # pragma: no cover
+    """Probe one downscaled frame of a real MP4 byte buffer to block unkeyed green-screen stock clips."""
+    if not data or len(data) < 512 or data[4:8] != b"ftyp":
+        return False
+    import subprocess
+    import tempfile
+
+    from ..providers.render_backend import resolve_ffmpeg
+
+    try:
+        ff = resolve_ffmpeg(ffmpeg_path)
+    except Exception:
+        return False
+    if not ff:
+        return False
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+            tf.write(data)
+            tmp_path = Path(tf.name)
+        for seek in ("1.0", "0.1"):
+            proc = subprocess.run(
+                [
+                    ff,
+                    "-v",
+                    "error",
+                    "-ss",
+                    seek,
+                    "-i",
+                    str(tmp_path),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=64:36",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-",
+                ],
+                capture_output=True,
+                timeout=8,
+                check=False,
+            )
+            if proc.returncode == 0 and len(proc.stdout) >= 300:
+                return is_chroma_key_rgb24(proc.stdout)
+    except Exception:
+        return False
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+    return False
+
+
 def _cut_pace(cut: str | None) -> float:
     """Map a scene's 'cut' hint to a min-shot-seconds multiplier (fast => more shots, hold => fewer).
     Unknown/empty => 1.0 (neutral)."""
@@ -76,37 +143,6 @@ def _cap_words(text: str, max_words: int) -> str:
     return " ".join(words[:max_words]) if len(words) > max_words else (text or "").strip()
 
 
-_EMOTION_KEYWORDS = (
-    "shocked",
-    "stunned",
-    "surprised",
-    "amazed",
-    "excited",
-    "thrilled",
-    "happy",
-    "smiling",
-    "angry",
-    "furious",
-    "serious",
-    "confident",
-    "smug",
-    "worried",
-    "anxious",
-    "confused",
-    "curious",
-    "disgusted",
-    "crying",
-    "laughing",
-)
-
-
-def _detect_emotion(concept: str) -> str:
-    """Pick the emotion the thumbnail concept describes so a matching avatar variant
-    (``avatar_<emotion>.png``) can be chosen. Empty when none is named (base avatar is used)."""
-    low = (concept or "").lower()
-    return next((w for w in _EMOTION_KEYWORDS if w in low), "")
-
-
 def _fallback_thumb_text(title: str) -> str:
     """A short punchy thumbnail line when the writer supplied none: drop parentheticals + weak
     lead-ins and keep the first few strong words (a whole long title overlaid on a thumbnail is
@@ -117,29 +153,9 @@ def _fallback_thumb_text(title: str) -> str:
     return " ".join(words[:6]) if words else (title or "").strip()
 
 
-def _thumbnail_prompt(concept: str, *, no_person: bool = False) -> str:
-    """Turn the script's thumbnail concept into a punchy, high-CTR YouTube-thumbnail image prompt for a
-    text-to-image model: ONE hero person (face visible, facing camera) inside a TOPIC-RELEVANT setting
-    with concrete props, a big emotion, bright clean face light, saturated color in the environment,
-    room for the overlaid title, and NO baked-in text (we add the title). When ``no_person`` (the
-    operator's avatar face is composited in separately) it asks for the relevant, people-free SETTING
-    so the avatar is the ONLY face."""
+def _thumbnail_prompt(concept: str) -> str:
+    """Turn the script's thumbnail concept into a punchy, high-CTR YouTube-thumbnail image prompt."""
     concept = (concept or "a shocked person reacting to a glowing screen").strip().rstrip(".")
-    if no_person:
-        return (
-            f"A real, professional DSLR PHOTOGRAPH used as a high-CTR YouTube thumbnail BACKGROUND, "
-            f"16:9, about: {concept}. NO people, no faces, no person at all (a presenter is composited "
-            "in separately). Build the REAL, topic-relevant SETTING itself with concrete props (for a "
-            "tech-career video: a modern open-plan tech office, cubicles and desks with laptops and "
-            "dual monitors of code, a whiteboard of algorithm diagrams, a campus lobby) as a bold scene "
-            "with real depth, bright DAYLIT high-key lighting, and vivid accent colors (NOT a dark "
-            "neon-night look) in the environment. "
-            "Keep it uncluttered with shallow depth of field; keep the RIGHT side more open for a "
-            "person and a calmer area for a large title overlay. Shot on a 35mm lens, real photographic "
-            "detail — a REAL photo, NOT a 3D render, NOT CGI, NOT digital art, no plastic or over-"
-            "smoothed surfaces. Bright, not dark or muddy. Absolutely no text, letters, numbers, "
-            "watermark, logos, UI, or real/famous people."
-        )
     return (
         f"A real, professional DSLR PHOTOGRAPH used as a high-CTR YouTube thumbnail, 16:9, about: "
         f"{concept}. Stage it in a REAL, topic-relevant setting with concrete props (for a tech-career "
@@ -396,23 +412,14 @@ def _drop_stale_shot_files(stem: Path) -> None:
 
 
 def write_shot_prompts(scene_visuals: list[SceneVisual], run_root: Path) -> int:
-    """Write every GENERATED shot to ``shot_prompts.json`` as ``scene_N_shot_M -> {source, prompt}``.
+    """Write every generated or programmatic shot to ``shot_prompts.json`` as
+    ``scene_N_shot_M -> {source, prompt, ...}``.
 
     Exists so the operator can take a prompt straight to a better image model by hand and drop the
-    result back over ``assets/scenes/scene_N_shot_M.png`` -- the free generator is the quality
-    ceiling, not the prompt. Stock B-roll shots carry no prompt and are skipped.
-
-    ``source`` is what makes the file usable: a shot drawn as a chart (``"diagram"``) cost nothing
-    and is already exact, while ``"google"``/``"pollinations"``/``"card"`` came from an image model
-    and are the ones worth redoing by hand. Both kinds carry a prompt -- a diagram keeps its
-    photographic prompt purely as the fallback that would have been used had the drawing failed --
-    so WITHOUT this field the two are indistinguishable and every chart looks like a candidate for
-    regeneration. Best-effort: a write failure must never break the visuals stage.
+    result back over ``assets/scenes/scene_N_shot_M.png``. Stock B-roll shots carry no prompt and
+    are skipped. Best-effort: a write failure must never break the visuals stage.
     """
     out: dict[str, dict[str, object]] = {}
-    # A REUSED shot only knows it was reused, so recover what originally drew it from the previous
-    # file (read BEFORE this one overwrites it). Without that, one reuse pass would turn every
-    # chart into an indistinguishable "reused" and the field would stop being useful after a re-run.
     prior = _read_shot_prompts(run_root)
     for scene in scene_visuals:
         for j, shot in enumerate(scene.shots or []):
@@ -428,11 +435,6 @@ def write_shot_prompts(scene_visuals: list[SceneVisual], run_root: Path) -> int:
                     "source": source,
                     "prompt": shot.prompt or "",
                 }
-                # Carry the chart's own spec through, including across a reuse pass, so a redraw
-                # never has to go back to the model for content it already decided.
-                spec = shot.diagram or prior.get(key, {}).get("diagram")
-                if spec:
-                    entry["diagram"] = spec
                 if is_prog:
                     entry["visual_type"] = "programmatic_graphic"
                     entry["template_id"] = shot.template_id
@@ -453,17 +455,10 @@ def write_shot_prompts(scene_visuals: list[SceneVisual], run_root: Path) -> int:
 
 
 def _read_shot_prompts(run_root: Path) -> dict[str, dict[str, Any]]:
-    """Previous run's ``shot_prompts.json`` as ``scene_N_shot_M -> {source, prompt, diagram?}``.
+    """Previous run's ``shot_prompts.json`` as ``scene_N_shot_M -> {source, prompt, ...}``.
 
-    Used so an image that is REUSED rather than regenerated still reports the prompt it was actually
-    made from AND the source that originally produced it -- without the latter a reused chart would
-    report only ``"reused"`` and the operator could no longer tell it apart from a reused AI image.
-    A drawn chart's ``diagram`` spec rides along for the same reason: it is what makes a redraw
-    possible without going back to the model.
-
-    Accepts the ORIGINAL flat ``key -> prompt`` shape too, so a run whose file predates the source
-    field still restores its prompts instead of silently losing them. Best-effort: a missing or
-    corrupt file simply means nothing is known.
+    Accepts the legacy flat ``key -> prompt`` shape too, so an older run still restores its prompts
+    instead of silently losing them. Best-effort: a missing or corrupt file returns ``{}``.
     """
     try:
         data = json.loads((run_root / _SHOT_PROMPTS_REL).read_text(encoding="utf-8"))
@@ -483,8 +478,6 @@ def _read_shot_prompts(run_root: Path) -> dict[str, dict[str, Any]]:
                 "source": source if isinstance(source, str) else "",
                 "prompt": value["prompt"],
             }
-            if isinstance(value.get("diagram"), dict):
-                entry["diagram"] = value["diagram"]
             if isinstance(value.get("template_id"), str):
                 entry["template_id"] = value["template_id"]
                 entry["visual_type"] = "programmatic_graphic"
@@ -499,15 +492,7 @@ def _read_shot_prompts(run_root: Path) -> dict[str, dict[str, Any]]:
 
 
 def narration_windows(narration: str, count: int) -> list[str]:
-    """Split a scene's narration into ``count`` consecutive word-slices, one per shot.
-
-    Shots divide a scene's duration EVENLY (see ``_build_shots``), so shot *j* is on screen for
-    roughly the j-th slice of what is said. Handing the image director the whole scene instead makes
-    it guess: a 60-second scene carries several different claims, and the model ends up decorating
-    the generic beat phrase ("hiring manager reviewing resume") while the narration is actually
-    talking about compensation bands. Giving each shot its own window is what lets the picture
-    illustrate the sentence it appears under.
-    """
+    """Split a scene's narration into ``count`` consecutive word-slices, one per shot."""
     words = (narration or "").split()
     if count <= 0:
         return []
@@ -530,10 +515,6 @@ class Visuals:
         self._relevance_context = ""
         self._video_title = ""  # per-run context for the Scene Image Director
         self._video_description = ""
-        self._used_compositions: list[str] = []  # cross-scene variety for generated images
-        # shot index -> diagram spec for the CURRENT scene, refreshed on every _shot_image_prompts
-        # call. Initialised here so _build_shots is safe even when the director never runs.
-        self._shot_diagrams: dict[int, dict] = {}
         self._existing_prompts: dict[str, dict[str, Any]] = {}  # prior shot_prompts.json, for reuse
         self._log = get_logger(component="visuals")
 
@@ -543,15 +524,8 @@ class Visuals:
         durations = {st.scene_index: (st.end - st.start) for st in voiceover.scene_timings}
         scenes_dir = run_root / "assets" / "scenes"
         scenes_dir.mkdir(parents=True, exist_ok=True)
-        # Images already on disk are REUSED unless this run was asked to redo them, so re-running
-        # visuals to re-pick B-roll no longer burns an image call per shot or discards anything the
-        # operator replaced by hand. Their prompts come from the previous run so the record stays true.
         self._existing_prompts = _read_shot_prompts(run_root)
 
-        scene_visuals: list[SceneVisual] = []
-        # A bag of words describing THIS video (every scene's directed B-roll queries). It is handed
-        # to the stock search so clips whose tags touch nothing in this video (holiday/greeting/other
-        # off-topic padding the API returns) are rejected. Off when too thin to be reliable.
         vocab = {
             w
             for scene in script.scenes
@@ -559,36 +533,17 @@ class Visuals:
             for w in re.findall(r"[a-z]{3,}", (kw or "").lower())
         }
         self._relevance_context = " ".join(sorted(vocab)) if len(vocab) >= 8 else ""
-        # What THIS video is about, so a generic beat hint becomes a shot a viewer of this video
-        # recognises (the same context that lifted the thumbnail director).
         self._video_title = (script.title_options or [""])[0] or ""
         self._video_description = script.description or ""
-        self._used_compositions = []  # reset per run
-        # Per-run picker: de-dupes, caps reuse, never repeats a clip in consecutive scenes, and always
-        # takes the MOST relevant clip (deterministic — no diversity sampling; misses fall back to a
-        # generated image).
         picker = _BrollPicker()
-        if getattr(self._settings, "enable_programmatic_graphics", False) and getattr(
-            self._settings, "enabled_motion_templates", None
-        ):
-            scene_visuals = self._build_programmatic_storyboard(
-                script, voiceover, run_root, durations=durations, picker=picker
-            )
-        else:
-            for scene in sorted(script.scenes, key=lambda s: s.index):
-                scene_visuals.append(
-                    self._build_scene_visual(
-                        scene, run_root, duration=durations.get(scene.index, 3.0), picker=picker
-                    )
-                )
+        scene_visuals = self._build_storyboard(
+            script, voiceover, run_root, durations=durations, picker=picker
+        )
 
-        # Captions from word timings.
         captions_path = run_root / _CAPTIONS_REL
         write_srt(captions_path, voiceover.word_timings)
 
-        # Thumbnail (also exposed as the standalone `thumbnail` command for quick regeneration).
         thumbnail_text = self.render_thumbnail(script, run_root=run_root)
-
         write_shot_prompts(scene_visuals, run_root)
 
         return VisualPackage(
@@ -606,42 +561,90 @@ class Visuals:
     def regenerate_shot_images(
         self, script: Script, visuals: VisualPackage, *, run_root: Path
     ) -> int:
-        """Re-generate ONLY the GENERATED (.png) shots of an existing run, in place.
+        """Re-generate ONLY the GENERATED (.png) shots of an existing run, in place, using the
+        dual-channel SceneImageDirector (with bidirectional script window + visual history).
 
-        Every stock B-roll clip is left exactly as it is. Re-running the whole visuals stage would
-        re-fetch each clip from a random page and change the edit (and redo the thumbnail), so this
-        is the fast, non-destructive loop for iterating on image prompts alone. Mutates ``visuals``
-        (each regenerated shot's ``source`` and ``prompt``) and rewrites ``shot_prompts.json``;
-        the caller saves the updated package. Returns how many images were redone.
+        Every stock B-roll clip and animated programmatic graphic (.mp4) is left untouched.
+        Mutates ``visuals`` and rewrites ``shot_prompts.json``. Returns how many images were redone.
         """
+        from ..production.visual_router import SHOT_TYPE_CYCLE
+        from .judge_checks import scrub_credential_clauses
+        from .scene_image_director import (
+            DualPromptResult,
+            SceneImageDirector,
+            build_editorial_fallback_prompt,
+        )
+
+        creator_bio = str(getattr(self._settings, "creator_bio", "") or "").strip()
         self._video_title = (script.title_options or [""])[0] or ""
         self._video_description = script.description or ""
-        self._used_compositions = []  # fresh cross-scene variety budget for this pass
         by_index = {s.index: s for s in script.scenes}
-        redone = 0
+
+        flat_records: list[tuple[Any, VisualShot, str]] = []
         for scene_visual in visuals.scenes:
-            generated = [sh for sh in (scene_visual.shots or []) if sh.path.endswith(".png")]
             scene = by_index.get(scene_visual.scene_index)
-            if not generated or scene is None:
-                continue
-            # Windows are computed over ALL of the scene's shots so each regenerated image keeps the
-            # slice of narration it actually plays under, even when only some shots are images.
             all_shots = scene_visual.shots or []
+            if not all_shots or scene is None:
+                continue
             windows = narration_windows(scene.narration, len(all_shots))
-            positions = {id(sh): j for j, sh in enumerate(all_shots)}
-            prompts = self._shot_image_prompts(
-                scene, [(positions[id(sh)], windows[positions[id(sh)]]) for sh in generated]
+            for j, sh in enumerate(all_shots):
+                clean_win = (
+                    scrub_credential_clauses(windows[j], creator_bio) or sh.query or windows[j]
+                )
+                flat_records.append((scene, sh, clean_win))
+
+        all_lines = [line for _, _, line in flat_records]
+        director = (
+            SceneImageDirector(self._settings, self._llm)
+            if (self._llm is not None and self._settings.scene_image_director_enabled)
+            else None
+        )
+        rotate = bool(getattr(self._settings, "enforce_shot_type_rotation", True))
+        visual_history: list[dict[str, Any]] = []
+        ai_counter = 0
+        redone = 0
+
+        for g_idx, (scene_cue, shot, spoken_line) in enumerate(flat_records):
+            if not shot.path.endswith(".png"):
+                continue
+            req_shot_type = shot.shot_type or (
+                SHOT_TYPE_CYCLE[ai_counter % len(SHOT_TYPE_CYCLE)] if rotate else "wide_environment"
             )
-            for shot in generated:
-                j = positions[id(shot)]
-                prompt = prompts.get(j) or build_image_prompt(
-                    [shot.query], scene.on_screen_text, self._settings.visual_style
+            ai_counter += 1
+
+            res: DualPromptResult | None = None
+            if director is not None:
+                try:
+                    res = director.compose_dual(
+                        all_lines=all_lines,
+                        target_index=g_idx,
+                        required_shot_type=req_shot_type,
+                        visual_history=visual_history,
+                        title=self._video_title,
+                        description=self._video_description,
+                        niche=getattr(self._settings, "target_niche", "") or "",
+                    )
+                except Exception as exc:
+                    self._log.warning("compose_dual_failed", beat=g_idx, error=str(exc))
+            if res is None:
+                res = build_editorial_fallback_prompt(
+                    spoken_line or shot.query,
+                    req_shot_type,
+                    self._settings,
+                    visual_history=visual_history,
                 )
-                shot.source = self._render_shot_image(
-                    prompt, run_root / shot.path, caption=scene.on_screen_text or shot.query
-                )
-                shot.prompt = prompt
-                redone += 1
+
+            shot.source = self._render_shot_image(
+                res.prompt,
+                run_root / shot.path,
+                caption=scene_cue.on_screen_text or shot.query,
+            )
+            shot.prompt = res.prompt
+            shot.shot_type = req_shot_type
+            shot.visual_meta = res.visual_meta
+            visual_history.append(res.visual_meta)
+            redone += 1
+
         write_shot_prompts(visuals.scenes, run_root)
         self._log.info("shot_images_regenerated", count=redone)
         return redone
@@ -724,132 +727,7 @@ class Visuals:
                 self._log.warning("broll_search_failed", query=term, error=str(exc))
         return combined
 
-    def _build_shots(
-        self, scene, run_root: Path, *, duration: float, picker: _BrollPicker
-    ) -> list[VisualShot]:
-        """Break the scene into ordered visual beats — each matched to that moment — so the footage
-        changes with the narration. A beat gets a relevant stock clip when one exists; when it does
-        NOT, it gets a bespoke GENERATED image (a witty, on-topic prompt) instead of a borrowed
-        off-topic clip — so no shot ever shows something irrelevant."""
-        beats = [k.strip() for k in scene.b_roll_keywords if k and k.strip()]
-        pace = _cut_pace(getattr(scene, "cut", None))  # the editor 'cut' hint steers shot density
-        n = max(
-            1, min(len(beats), int(duration // (_MIN_SHOT_SEC * pace)) or 1, _MAX_SHOTS_PER_SCENE)
-        )
-        chosen = beats[:n]
-        # Each shot carries the slice of narration it will be on screen for. This is computed BEFORE
-        # the clips are claimed because the stock search needs it too: a beat is written once for a
-        # whole scene, so without the line a clip only has to match the scene's general subject and
-        # lands under whichever of its several claims happens to be playing.
-        windows = narration_windows(scene.narration, len(chosen))
-        # First pass: try to claim a RELEVANT, fresh clip for each beat FROM ITS OWN search (not a
-        # borrowed clip from another beat — that is exactly the "irrelevant shot" we want to avoid).
-        clips = [
-            picker.pick(self._broll_candidates([beat], moment=window))
-            for beat, window in zip(chosen, windows, strict=True)
-        ]
-        # Beats with no perfect clip -> generate an image. Craft all their prompts in ONE LLM call.
-        # Each shot is identified by INDEX and carries only the slice of narration it will be on
-        # screen for; the stock-search beat is deliberately NOT sent, because it pulls the image
-        # toward generic footage of the domain instead of toward the claim being made.
-        # An image already on disk is KEPT unless this run was told to redo images: regenerating costs
-        # an API call per shot and would silently throw away anything replaced by hand.
-        reuse = not self._settings.visuals_redo_images
-        keep: dict[int, str] = {}  # shot index -> the prompt that image was originally made from
-        gap_shots: list[tuple[int, str]] = []
-        for j, (url, window) in enumerate(zip(clips, windows, strict=True)):
-            if url:
-                continue
-            key = f"scene_{scene.index}_shot_{j}"
-            if reuse and (run_root / f"assets/scenes/{key}.png").exists():
-                keep[j] = (self._existing_prompts.get(key) or {}).get("prompt", "")
-            else:
-                gap_shots.append((j, window))
-        gap_prompts = self._shot_image_prompts(scene, gap_shots)
-        if gap_shots and not gap_prompts:
-            # Every gap then falls back to build_image_prompt(), which is DETERMINISTIC per beat — so
-            # the same beat yields the byte-identical image on every run. Loud, because it looks like
-            # "the images never change" rather than like a failure.
-            self._log.warning(
-                "scene_image_director_no_prompts",
-                scene=scene.index,
-                beats=len(gap_shots),
-                hint="falling back to the deterministic template; generated images will not vary",
-            )
-        # (rel_path, source, query, prompt, diagram_spec)
-        found: list[tuple[str, str, str, str, dict | None]] = []
-        for j, (beat, url) in enumerate(zip(chosen, clips, strict=True)):
-            stem = f"assets/scenes/scene_{scene.index}_shot_{j}"
-            if not url and j in keep:
-                # Reused as-is: leave the file (and any hand-made replacement) completely untouched.
-                # The source stays "reused" DELIBERATELY -- the bytes on disk may be the operator's
-                # own replacement, so claiming they came from an image model would be false. What
-                # originally produced the shot is recovered in write_shot_prompts instead.
-                found.append((f"{stem}.png", "reused", beat, keep[j], None))
-                continue
-            # A beat that used to resolve to a stock clip may now resolve to a generated image (or the
-            # reverse), which would leave scene_N_shot_M.mp4 sitting next to scene_N_shot_M.png. The
-            # render only ever opens the path recorded in visuals.json, so the stale twin is harmless
-            # to the video — but it makes the folder impossible to read by hand and invites editing the
-            # file that is no longer used. Clear the other extension so what is on disk IS the decision.
-            _drop_stale_shot_files(run_root / stem)
-            data = self._download_clip(url) if url else None
-            if url and data is not None:
-                rel = f"{stem}.mp4"
-                (run_root / rel).write_bytes(data)
-                found.append((rel, _broll_source(url), beat, "", None))
-                continue
-            if url:
-                # The clip could not be fetched. Fall through to the generated-image path, which is
-                # exactly what a beat with no clip already does, so the beat still gets a picture.
-                self._log.warning("broll_clip_abandoned", scene=scene.index, shot=j)
-            rel = f"{stem}.png"
-            prompt = gap_prompts.get(j) or build_image_prompt(
-                [beat], scene.on_screen_text, self._settings.visual_style
-            )
-            # A levelling matrix or a two-stage pipeline is not a photograph. When the director
-            # supplied a spec, DRAW it: free, exact, and the text is real instead of a model's
-            # guess at lettering. Falls through to generation on any failure, which is why the
-            # prompt above is still required.
-            source = ""
-            drawn: dict | None = None
-            spec = self._shot_diagrams.get(j)
-            if spec and self._settings.diagrams_enabled:
-                width, height = self._settings.resolution_wh
-                if render_diagram(spec, run_root / rel, width=width, height=height):
-                    source = "diagram"
-                    drawn = spec
-                    # Feed the shape back into the cross-scene variety list the director already
-                    # reads. Diagram chrome (frame, palette, box style) is identical by design,
-                    # so the SHAPE is the only thing that stops two of them looking like one
-                    # picture -- run 0024 shipped 7 diagrams that made only 4 distinct layouts.
-                    kind = str(spec.get("type") or "").strip()
-                    if kind:
-                        self._used_compositions.append(f"a {kind} diagram")
-                    self._log.info(
-                        "diagram_rendered", scene=scene.index, shot=j, kind=spec.get("type")
-                    )
-                else:
-                    self._log.warning(
-                        "diagram_render_failed",
-                        scene=scene.index,
-                        shot=j,
-                        kind=spec.get("type"),
-                    )
-            if not source:
-                source = self._render_shot_image(
-                    prompt, run_root / rel, caption=scene.on_screen_text or beat
-                )
-            found.append((rel, source, beat, prompt, drawn))
-        if not found:
-            return []
-        per = round(duration / len(found), 3)  # split the scene evenly across the beats we found
-        return [
-            VisualShot(path=r, duration_sec=per, source=src, query=q, prompt=p, diagram=d)
-            for r, src, q, p, d in found
-        ]
-
-    def _build_programmatic_storyboard(
+    def _build_storyboard(
         self,
         script: Script,
         voiceover: VoiceoverAsset,
@@ -860,17 +738,21 @@ class Visuals:
     ) -> list[SceneVisual]:
         """Full 3-tier visual router + dual-channel anti-collapse prompts + StoryboardCritic gate
         + LLM motion-graphics prop authoring + Playwright rendering (with zero-slide fallback)."""
-        from ..production.motion_graphics import TemplateRegistry
+        from ..models import DataBrief, ResearchBrief
+        from ..pipeline.artifacts import load_model
         from ..production.visual_router import (
             PlannedBeat,
             author_motion_graphics_props,
-            beat_supports_evidence_card,
             build_deterministic_template_props,
             build_planned_beats,
+            can_redirect_beat_to_graphic,
             classify_beat_override,
+            disallowed_templates_for_beat,
             pick_enabled_template,
             route_visual_storyboard,
         )
+        from ..providers.broll import has_broll_cliche
+        from .judge_checks import scrub_credential_clauses
         from .scene_image_director import (
             DualPromptResult,
             SceneImageDirector,
@@ -879,14 +761,35 @@ class Visuals:
         )
         from .storyboard_critic import StoryboardCritic
 
+        creator_bio = str(getattr(self._settings, "creator_bio", "") or "").strip()
+        scene_by_idx = {s.index: s for s in script.scenes}
         broll_enabled = bool(self._broll and getattr(self._broll, "enabled", False))
+        prog_enabled = bool(
+            getattr(self._settings, "enable_programmatic_graphics", False)
+        ) and bool(getattr(self._settings, "enabled_motion_templates", None))
+
+        saved_brief: DataBrief | None = None
+        saved_research: ResearchBrief | None = None
+        with contextlib.suppress(Exception):
+            if (run_root / "data_brief.json").exists():
+                saved_brief = load_model(
+                    DataBrief, run_root / "data_brief.json", expected_stage="data_brief"
+                )
+        with contextlib.suppress(Exception):
+            if (run_root / "research.json").exists():
+                saved_research = load_model(
+                    ResearchBrief, run_root / "research.json", expected_stage="research"
+                )
 
         def _lookup_broll(
             beat: PlannedBeat, *, ultra_strict: bool = False
         ) -> tuple[str | None, float]:
-            if not broll_enabled:
+            if not broll_enabled or has_broll_cliche(beat.beat_query):
                 return (None, 0.0)
-            cands = self._broll_candidates([beat.beat_query], moment=beat.spoken_text)
+            clean_moment = (
+                scrub_credential_clauses(beat.spoken_text, creator_bio) or beat.spoken_text
+            )
+            cands = self._broll_candidates([beat.beat_query], moment=clean_moment)
             picked = picker.pick(cands)
             if not picked:
                 return (None, 0.0)
@@ -895,17 +798,31 @@ class Visuals:
             return (picked, score)
 
         def _try_fallback_broll(beat: PlannedBeat) -> tuple[str, bytes] | None:
-            """When AI image generation is off or failing, try concrete physical stock B-roll first."""
+            """When AI image generation is off or failing, try concrete physical stock B-roll first
+            (strictly grounded against scrubbed ``beat.spoken_text`` so out-of-context clips never slip in)."""
             if not broll_enabled:
                 return None
             meta = beat.visual_meta or {}
             dom = " ".join(
                 str(x) for x in (meta.get("dominant_objects") or [])[:2] if str(x).strip()
             )
+            sc_obj = scene_by_idx.get(beat.scene_index)
+            extra_sc_kws = (
+                list(getattr(sc_obj, "b_roll_keywords", None) or [])
+                if beat.is_credential_beat
+                else []
+            )
             queries = [
-                q for q in (beat.beat_query, str(meta.get("setting") or ""), dom) if q and q.strip()
+                q
+                for q in (beat.beat_query, str(meta.get("setting") or ""), dom, *extra_sc_kws)
+                if q and q.strip() and not has_broll_cliche(q)
             ]
-            cands = self._broll_candidates(queries, moment="")
+            if not queries:
+                return None
+            clean_moment = scrub_credential_clauses(beat.spoken_text, creator_bio)
+            cands = self._broll_candidates(queries, moment=clean_moment or beat.spoken_text)
+            if not cands and beat.is_credential_beat:
+                cands = self._broll_candidates(queries, moment="")
             url = picker.pick(cands)
             if not url:
                 return None
@@ -918,6 +835,9 @@ class Visuals:
             self._settings,
             narration_windows_fn=narration_windows,
             cut_pace_fn=_cut_pace,
+            broll_enabled=broll_enabled,
+            brief=saved_brief,
+            research=saved_research,
         )
         route_visual_storyboard(
             beats,
@@ -926,7 +846,10 @@ class Visuals:
             video_title=self._video_title,
         )
 
-        all_lines = [b.spoken_text for b in beats]
+        all_lines = [
+            scrub_credential_clauses(b.spoken_text, creator_bio) or b.beat_query or b.spoken_text
+            for b in beats
+        ]
         reuse = not self._settings.visuals_redo_images
         director = (
             SceneImageDirector(self._settings, self._llm)
@@ -971,12 +894,17 @@ class Visuals:
                 except Exception as exc:
                     self._log.warning("compose_dual_failed", beat=b.global_index, error=str(exc))
 
-            if res is not None and res.redirect_to_graphic:
-                can_ev = beat_supports_evidence_card(b, self._settings)
+            if (
+                prog_enabled
+                and res is not None
+                and res.redirect_to_graphic
+                and can_redirect_beat_to_graphic(beats, b.global_index, self._settings)
+            ):
+                dis_b = disallowed_templates_for_beat(b, self._settings)
                 tid = pick_enabled_template(
-                    res.suggested_template or ("evidence_card" if can_ev else "architecture_flow"),
+                    res.suggested_template or "architecture_flow",
                     self._settings,
-                    disallowed=() if can_ev else ("evidence_card",),
+                    disallowed=dis_b,
                 )
                 if tid:
                     b.visual_type = "programmatic_graphic"
@@ -990,7 +918,7 @@ class Visuals:
 
             if res is None:
                 res = build_editorial_fallback_prompt(
-                    b.spoken_text,
+                    scrub_credential_clauses(b.spoken_text, creator_bio) or b.beat_query,
                     b.shot_type,
                     self._settings,
                     visual_history=visual_history,
@@ -1024,14 +952,15 @@ class Visuals:
                         "critic_regen_failed", beat=failing_beat.global_index, error=str(exc)
                     )
             return build_editorial_fallback_prompt(
-                failing_beat.spoken_text,
+                scrub_credential_clauses(failing_beat.spoken_text, creator_bio)
+                or failing_beat.beat_query,
                 failing_beat.shot_type,
                 self._settings,
                 visual_history=prior_history,
             )
 
+        critic = StoryboardCritic(self._settings, self._llm)
         if getattr(self._settings, "enable_storyboard_critic", True):
-            critic = StoryboardCritic(self._settings, self._llm)
             report = critic.audit_and_repair(
                 beats,
                 regenerate_shot_fn=_regen_shot,
@@ -1048,9 +977,7 @@ class Visuals:
         fallback_tpl_cycle = (
             "architecture_flow",
             "split_comparison",
-            "big_stat_card",
             "rubric_checklist",
-            "animated_chart",
         )
         tpl_usage: dict[str, int] = {}
         for b in beats:
@@ -1059,7 +986,7 @@ class Visuals:
         last_promoted_tpl: str | None = None
         fb_counter = 0
 
-        # Pass A: Resolve B-roll & AI images first so any unavailable/402/429 image slot can cleanly
+        # Pass A: Resolve B-roll & AI images first so any unavailable/429 image slot can cleanly
         # fall back to real moving stock B-roll or promote into the LLM-authored Playwright graphic batch!
         for b in beats:
             if b.visual_type == "programmatic_graphic":
@@ -1084,7 +1011,9 @@ class Visuals:
                     continue
                 self._log.warning("broll_clip_abandoned", scene=b.scene_index, shot=b.shot_index)
                 fb = build_editorial_fallback_prompt(
-                    b.spoken_text, "wide_environment", self._settings
+                    scrub_credential_clauses(b.spoken_text, creator_bio) or b.beat_query,
+                    "wide_environment",
+                    self._settings,
                 )
                 b.visual_type = "ai_image"
                 b.prompt = b.prompt or fb.prompt
@@ -1107,7 +1036,9 @@ class Visuals:
 
             if not b.prompt:
                 fb = build_editorial_fallback_prompt(
-                    b.spoken_text, b.shot_type or "wide_environment", self._settings
+                    scrub_credential_clauses(b.spoken_text, creator_bio) or b.beat_query,
+                    b.shot_type or "wide_environment",
+                    self._settings,
                 )
                 b.prompt = fb.prompt
                 b.visual_meta = fb.visual_meta
@@ -1140,7 +1071,7 @@ class Visuals:
                         error=str(exc),
                     )
 
-            # Image provider is None (free test mode) or failed (e.g. 402/429):
+            # Image provider is None (free test mode) or failed (e.g. 429):
             # 1) Try real moving stock B-roll first ($0 cost).
             fb_broll = _try_fallback_broll(b)
             if fb_broll is not None:
@@ -1158,33 +1089,51 @@ class Visuals:
                 )
                 continue
 
-            # 2) Promote to an animated 1080p30 Playwright motion graphic instead of a static slide!
-            _, inferred_pref = classify_beat_override(b, self._settings)
-            can_ev = beat_supports_evidence_card(b, self._settings)
-            pref_tid = inferred_pref or fallback_tpl_cycle[fb_counter % len(fallback_tpl_cycle)]
-            fb_counter += 1
-            tid = pick_enabled_template(
-                pref_tid,
-                self._settings,
-                previous_template=last_promoted_tpl,
-                usage_counts=tpl_usage,
-                disallowed=() if can_ev else ("evidence_card",),
-            )
-            if tid is not None:
-                b.visual_type = "programmatic_graphic"
-                b.template_id = tid
-                b.template_props = build_deterministic_template_props(
-                    tid, b, settings=self._settings, video_title=self._video_title
+            # 2) Promote to an eligibility-gated 1080p30 Playwright motion graphic (NEVER for credentials)!
+            if prog_enabled and not b.is_credential_beat:
+                _, inferred_pref = classify_beat_override(b, self._settings)
+                dis_fb = disallowed_templates_for_beat(b, self._settings)
+                prev_graphic_neighbor = next(
+                    (
+                        other.template_id
+                        for other in reversed(beats[: b.global_index])
+                        if other.visual_type == "programmatic_graphic" and other.template_id
+                    ),
+                    last_promoted_tpl,
                 )
-                tpl_usage[tid] = tpl_usage.get(tid, 0) + 1
-                last_promoted_tpl = tid
-                continue
+                pref_tid = inferred_pref or fallback_tpl_cycle[fb_counter % len(fallback_tpl_cycle)]
+                fb_counter += 1
+                tid = pick_enabled_template(
+                    pref_tid,
+                    self._settings,
+                    previous_template=prev_graphic_neighbor,
+                    usage_counts=tpl_usage,
+                    disallowed=dis_fb,
+                )
+                if tid is not None:
+                    b.visual_type = "programmatic_graphic"
+                    b.template_id = tid
+                    b.template_props = build_deterministic_template_props(
+                        tid, b, settings=self._settings, video_title=self._video_title
+                    )
+                    tpl_usage[tid] = tpl_usage.get(tid, 0) + 1
+                    last_promoted_tpl = tid
+                    continue
 
-            # 3) Ultimate fallback only if all 7 templates were manually disabled in .env.
+            # 3) Ultimate fallback when programmatic graphics are disabled or all templates are off.
             _drop_stale_shot_files(stem_abs)
-            _write_card(
-                b.spoken_text or b.on_screen_text, self._settings.resolution_wh, run_root / rel_png
-            )
+            if b.is_credential_beat:
+                # Never paint personal credentials as a text card/slide even in offline fallback mode.
+                (run_root / rel_png).parent.mkdir(parents=True, exist_ok=True)
+                _thumbnail_fallback_bg(self._settings.resolution_wh).save(
+                    run_root / rel_png, format="PNG"
+                )
+            else:
+                _write_card(
+                    b.spoken_text or b.on_screen_text,
+                    self._settings.resolution_wh,
+                    run_root / rel_png,
+                )
             resolved_shots[b.global_index] = VisualShot(
                 path=rel_png,
                 duration_sec=b.audio_duration,
@@ -1197,99 +1146,144 @@ class Visuals:
             )
 
         # Pass B: Batch-author executive LLM template_props across all active programmatic graphics
-        # (both planned + fallback-promoted), then render crisp 1080p30 .mp4 clips via Chromium.
+        # (both planned + fallback-promoted), run post-LLM StoryboardCritic prop validation, then render.
         reused_graphic_indices: set[int] = set()
+        pending_graphics: list[PlannedBeat] = []
         for b in beats:
+            if b.global_index in resolved_shots:
+                continue
             if b.visual_type == "programmatic_graphic" and b.template_id:
                 rel_mp4 = f"assets/scenes/scene_{b.scene_index}_shot_{b.shot_index}.mp4"
                 if reuse and (run_root / rel_mp4).exists():
                     reused_graphic_indices.add(b.global_index)
+                    saved_key = f"scene_{b.scene_index}_shot_{b.shot_index}"
+                    prior_props = (self._existing_prompts.get(saved_key) or {}).get(
+                        "template_props"
+                    )
+                    resolved_shots[b.global_index] = VisualShot(
+                        path=rel_mp4,
+                        duration_sec=b.audio_duration,
+                        source="reused",
+                        query=b.beat_query,
+                        prompt="",
+                        visual_type="programmatic_graphic",
+                        override_to_graphic=b.override_to_graphic,
+                        template_id=b.template_id,
+                        template_props=prior_props
+                        if isinstance(prior_props, dict)
+                        else b.template_props,
+                    )
+                else:
+                    pending_graphics.append(b)
 
-        enriched = author_motion_graphics_props(
-            beats,
-            self._settings,
-            self._llm,
-            video_title=self._video_title,
-            niche=getattr(self._settings, "target_niche", "") or "",
-            skip_indices=reused_graphic_indices,
-        )
-        if enriched:
-            self._log.info("motion_graphics_props_authored", count=enriched)
+        if pending_graphics:
+            from ..production.motion_graphics import TemplateRegistry
 
-        width, height = self._settings.resolution_wh
-        reg = TemplateRegistry(
-            width=width,
-            height=height,
-            fps=self._settings.video_fps,
-            ffmpeg_path=self._settings.ffmpeg_path,
-            video_encoder=self._settings.video_encoder,
-            settings=self._settings,
-        )
-        for b in beats:
-            if b.global_index in resolved_shots:
-                continue
-            stem_rel = f"assets/scenes/scene_{b.scene_index}_shot_{b.shot_index}"
-            stem_abs = run_root / stem_rel
-            rel_mp4 = f"{stem_rel}.mp4"
-            if b.global_index in reused_graphic_indices:
-                saved_key = f"scene_{b.scene_index}_shot_{b.shot_index}"
-                prior_props = (self._existing_prompts.get(saved_key) or {}).get("template_props")
-                resolved_shots[b.global_index] = VisualShot(
-                    path=rel_mp4,
-                    duration_sec=b.audio_duration,
-                    source="reused",
-                    query=b.beat_query,
-                    prompt="",
-                    visual_type="programmatic_graphic",
-                    override_to_graphic=b.override_to_graphic,
-                    template_id=b.template_id,
-                    template_props=prior_props
-                    if isinstance(prior_props, dict)
-                    else b.template_props,
+            # 1) Finalize template assignments & adjacent-template diversity BEFORE LLM authoring
+            #    so post-LLM validation never rotates templates and wipes LLM-authored copy!
+            if getattr(self._settings, "enable_storyboard_critic", True):
+                critic.audit_and_repair_graphics_props(beats, video_title=self._video_title)
+
+            # 2) Batch-author executive LLM template_props across all active programmatic graphics.
+            enriched = author_motion_graphics_props(
+                beats,
+                self._settings,
+                self._llm,
+                video_title=self._video_title,
+                niche=getattr(self._settings, "target_niche", "") or "",
+                skip_indices=reused_graphic_indices,
+            )
+            if enriched:
+                self._log.info("motion_graphics_props_authored", count=enriched)
+
+            # 3) Post-LLM deterministic copy + grounding audit: if any card failed numeric,
+            #    source, fragment, or relevance gates, re-author ONLY those beats once via LLM,
+            #    then lock with deterministic repair so zero broken copy can ever render.
+            if getattr(self._settings, "enable_storyboard_critic", True):
+                post_repairs = critic.audit_and_repair_graphics_props(
+                    beats, video_title=self._video_title
                 )
-                continue
-            _drop_stale_shot_files(stem_abs)
-            try:
-                assert b.template_id is not None
-                reg.render_template(
-                    b.template_id,
-                    b.template_props,
-                    b.audio_duration,
-                    run_root / rel_mp4,
-                )
-                resolved_shots[b.global_index] = VisualShot(
-                    path=rel_mp4,
-                    duration_sec=b.audio_duration,
-                    source="programmatic_graphic",
-                    query=b.beat_query,
-                    prompt="",
-                    visual_type="programmatic_graphic",
-                    override_to_graphic=b.override_to_graphic,
-                    template_id=b.template_id,
-                    template_props=b.template_props,
-                )
-            except Exception as exc:
-                self._log.warning(
-                    "programmatic_template_render_failed",
-                    scene=b.scene_index,
-                    shot=b.shot_index,
-                    template=b.template_id,
-                    error=str(exc),
-                )
-                rel_png = f"{stem_rel}.png"
-                _write_card(
-                    b.spoken_text or b.on_screen_text,
-                    self._settings.resolution_wh,
-                    run_root / rel_png,
-                )
-                resolved_shots[b.global_index] = VisualShot(
-                    path=rel_png,
-                    duration_sec=b.audio_duration,
-                    source="card",
-                    query=b.beat_query,
-                    prompt=b.prompt,
-                    visual_type="ai_image",
-                )
+                if post_repairs and self._llm is not None:
+                    repaired_ids = {
+                        int(m.group(1))
+                        for r in post_repairs
+                        if (m := re.search(r"\bbeat\s+(\d+)\b", r))
+                    }
+                    retry_skip = {
+                        b.global_index for b in beats if b.global_index not in repaired_ids
+                    } | reused_graphic_indices
+                    re_enriched = author_motion_graphics_props(
+                        beats,
+                        self._settings,
+                        self._llm,
+                        video_title=self._video_title,
+                        niche=getattr(self._settings, "target_niche", "") or "",
+                        skip_indices=retry_skip,
+                    )
+                    if re_enriched:
+                        post_repairs.extend(
+                            critic.audit_and_repair_graphics_props(
+                                beats, video_title=self._video_title
+                            )
+                        )
+                if post_repairs:
+                    self._log.info("motion_graphics_props_repaired", count=len(post_repairs))
+
+            width, height = self._settings.resolution_wh
+            reg = TemplateRegistry(
+                width=width,
+                height=height,
+                fps=self._settings.video_fps,
+                ffmpeg_path=self._settings.ffmpeg_path,
+                video_encoder=self._settings.video_encoder,
+                settings=self._settings,
+            )
+            for b in pending_graphics:
+                stem_rel = f"assets/scenes/scene_{b.scene_index}_shot_{b.shot_index}"
+                stem_abs = run_root / stem_rel
+                rel_mp4 = f"{stem_rel}.mp4"
+                _drop_stale_shot_files(stem_abs)
+                try:
+                    assert b.template_id is not None
+                    reg.render_template(
+                        b.template_id,
+                        b.template_props,
+                        b.audio_duration,
+                        run_root / rel_mp4,
+                    )
+                    resolved_shots[b.global_index] = VisualShot(
+                        path=rel_mp4,
+                        duration_sec=b.audio_duration,
+                        source="programmatic_graphic",
+                        query=b.beat_query,
+                        prompt="",
+                        visual_type="programmatic_graphic",
+                        override_to_graphic=b.override_to_graphic,
+                        template_id=b.template_id,
+                        template_props=b.template_props,
+                    )
+                except Exception as exc:
+                    self._log.warning(
+                        "programmatic_template_render_failed",
+                        scene=b.scene_index,
+                        shot=b.shot_index,
+                        template=b.template_id,
+                        error=str(exc),
+                    )
+                    rel_png = f"{stem_rel}.png"
+                    _write_card(
+                        b.spoken_text or b.on_screen_text,
+                        self._settings.resolution_wh,
+                        run_root / rel_png,
+                    )
+                    resolved_shots[b.global_index] = VisualShot(
+                        path=rel_png,
+                        duration_sec=b.audio_duration,
+                        source="card",
+                        query=b.beat_query,
+                        prompt=b.prompt,
+                        visual_type="ai_image",
+                    )
 
         shots_by_scene: dict[int, list[VisualShot]] = {}
         for b in beats:
@@ -1302,10 +1296,20 @@ class Visuals:
             sc_shots = shots_by_scene.get(scene.index, [])
             dur = round(durations.get(scene.index, 3.0), 3)
             if sc_shots:
+                kind: Any = (
+                    "image"
+                    if (
+                        not broll_enabled
+                        and not prog_enabled
+                        and len(sc_shots) == 1
+                        and sc_shots[0].path.endswith(".png")
+                    )
+                    else "broll"
+                )
                 out_scenes.append(
                     SceneVisual(
                         scene_index=scene.index,
-                        kind="broll",
+                        kind=kind,
                         path=sc_shots[0].path,
                         source=sc_shots[0].source,
                         prompt_or_query=", ".join(
@@ -1318,60 +1322,36 @@ class Visuals:
                     )
                 )
             else:
+                rel = f"assets/scenes/scene_{scene.index}.png"
+                _write_card(
+                    scene.on_screen_text or scene.narration,
+                    self._settings.resolution_wh,
+                    run_root / rel,
+                )
                 out_scenes.append(
-                    self._build_scene_visual(scene, run_root, duration=dur, picker=picker)
+                    SceneVisual(
+                        scene_index=scene.index,
+                        kind="image",
+                        path=rel,
+                        source="card",
+                        prompt_or_query=scene.on_screen_text or "",
+                        on_screen_text=scene.on_screen_text,
+                        sfx=scene.sfx,
+                        duration_sec=dur,
+                    )
                 )
         return out_scenes
 
-    def _shot_image_prompts(self, scene, shots: list[tuple[int, str]]) -> dict[int, str]:
-        """Witty, richly descriptive image prompts for the shots that got NO stock B-roll — one LLM
-        call for the whole scene. ``shots`` pairs each shot's index with the words spoken while it is
-        on screen. Empty dict when off / no LLM / on any failure, so the caller uses its deterministic
-        template."""
-        self._shot_diagrams = {}
-        if not shots or self._llm is None or not self._settings.scene_image_director_enabled:
-            return {}
-        try:
-            from .scene_image_director import SceneImageDirector, composition_signature
-
-            director = SceneImageDirector(self._settings, self._llm)
-            prompts = director.compose(
-                shots=shots,
-                narration=getattr(scene, "narration", "") or "",
-                on_screen_text=scene.on_screen_text or "",
-                niche=getattr(self._settings, "target_niche", "") or "",
-                title=self._video_title,
-                description=self._video_description,
-                already_used=self._used_compositions,
-            )
-            # Remember what this scene committed to. Each scene is its OWN LLM call with no memory of
-            # the others, so without this every scene independently reaches for the same safe
-            # composition (one run opened 8 of 12 shots with "over-the-shoulder...").
-            self._used_compositions.extend(composition_signature(p) for p in prompts.values())
-            # Shots the director judged better DRAWN than photographed. Read off the instance before
-            # it goes out of scope; consumed by _build_shots, which still has the prompt as a fallback.
-            self._shot_diagrams = dict(director.diagrams)
-            return prompts
-        except Exception as exc:  # a prompt-writing failure must never break the visuals stage
-            self._log.warning("scene_image_director_skipped", error=str(exc))
-            self._shot_diagrams = {}
-            return {}
-
     def _download_clip(self, url: str) -> bytes | None:
-        """Fetch a stock B-roll clip, retrying a transient CDN failure. ``None`` when it cannot be had.
-
-        A single flaky download used to abort the ENTIRE run: run 0027 died on a Cloudflare 522 from
-        the Pexels CDN at scene 4, **after 13 paid images had already been generated**, and because
-        `visuals.json` and `shot_prompts.json` are only written at the end of the stage, none of that
-        work was recorded. Stock footage is the most disposable thing in the pipeline -- there is
-        always a generated image behind it -- so it must never be able to take a run down with it.
-
-        A 522/timeout is almost always transient, so retrying costs nothing and usually wins; falling
-        through to the image path is the expensive answer, since that spends a paid generation.
-        """
+        """Fetch a stock B-roll clip, retrying a transient CDN failure, and reject unkeyed chroma-key
+        green-screen / blue-screen stock overlays (e.g. `#00FF00` Subscribe animations)."""
         for attempt in range(1, _CLIP_ATTEMPTS + 1):
             try:
-                return self._broll.download(url)
+                data = self._broll.download(url)
+                if _is_chroma_key_mp4(data, getattr(self._settings, "ffmpeg_path", "ffmpeg")):
+                    self._log.warning("broll_chroma_key_rejected", url=url[:120])
+                    return None
+                return data
             except Exception as exc:  # noqa: BLE001 - any transport failure is equally survivable
                 self._log.warning(
                     "broll_download_failed", attempt=attempt, error=str(exc)[:200], url=url[:120]
@@ -1395,68 +1375,7 @@ class Visuals:
         _write_card(caption or prompt, self._settings.resolution_wh, target)
         return "card"
 
-    def _build_scene_visual(
-        self, scene, run_root: Path, *, duration: float, picker: _BrollPicker
-    ) -> SceneVisual:
-        broll_enabled = bool(self._broll and getattr(self._broll, "enabled", False))
-        if scene.b_roll_keywords and broll_enabled:
-            shots = self._build_shots(scene, run_root, duration=duration, picker=picker)
-            if shots:
-                return SceneVisual(
-                    scene_index=scene.index,
-                    kind="broll",
-                    path=shots[0].path,
-                    source=shots[0].source,
-                    prompt_or_query=", ".join(scene.b_roll_keywords[:_MAX_SHOTS_PER_SCENE]),
-                    on_screen_text=scene.on_screen_text,
-                    sfx=scene.sfx,
-                    duration_sec=round(duration, 3),
-                    shots=shots,
-                )
-
-        prompt = build_image_prompt(
-            scene.b_roll_keywords, scene.on_screen_text, self._settings.visual_style
-        )
-        rel = f"assets/scenes/scene_{scene.index}.png"
-        target = run_root / rel
-        if self._image is not None:
-            # Scene backgrounds fill the video frame, so generate at the EFFECTIVE video resolution
-            # (vertical for a Short, 16:9 for long-form) — not the smaller thumbnail size — otherwise
-            # every scene image is upscaled and looks soft. The card fallback renders at the same size.
-            data = self._image.generate(prompt, size=self._settings.effective_resolution)
-            target.write_bytes(data)
-            source = getattr(self._image, "name", self._settings.image_provider)
-        else:
-            _write_card(scene.on_screen_text or prompt, self._settings.resolution_wh, target)
-            source = "card"
-        return SceneVisual(
-            scene_index=scene.index,
-            kind="image",
-            path=rel,
-            source=source,
-            prompt_or_query=prompt,
-            on_screen_text=scene.on_screen_text,
-            sfx=scene.sfx,
-            duration_sec=round(duration, 3),
-        )
-
     # -------------------------------------------------------------- thumbnail
-    def _avatar_thumbnail_path(self, emotion: str = "") -> Path | None:
-        """The operator's avatar image for the thumbnail, or None when disabled/absent. Prefers an
-        emotion-matched variant (``assets/avatar_<emotion>.png``) when one exists so the face's
-        reaction fits the video, else falls back to the single base avatar."""
-        if not self._settings.thumbnail_use_avatar:
-            return None
-        raw = (self._settings.avatar_image_path or "").strip()
-        if not raw:
-            return None
-        base = Path(raw)
-        if emotion:
-            variant = base.with_name(f"{base.stem}_{emotion}{base.suffix}")
-            if variant.exists():
-                return variant
-        return base if base.exists() else None
-
     def _compose_thumbnail(
         self,
         concept: str,
@@ -1469,52 +1388,23 @@ class Visuals:
         claim: str = "",
     ) -> str | None:
         """Render the thumbnail and RETURN the image prompt actually used, so the caller ALWAYS persists
-        it to the editable file — even when the AI image failed and only the text card was drawn (so a
-        freshly-built prompt is never silently dropped, leaving a STALE one behind). ``override_prompt``
-        — a saved/edited prompt — is fed verbatim to the image model instead of the auto-built one,
-        giving full manual control over the thumbnail."""
+        it to the editable file — even when the AI image failed and only the text card was drawn."""
         size = self._settings.effective_thumbnail_wh
-        avatar = self._avatar_thumbnail_path(_detect_emotion(concept))
-        # Background image + optionally a composited avatar cut-out (the operator's OWN face pasted in,
-        # not AI-generated). When an avatar is composited the scene is generated people-free
-        # (no_person) so the pasted face is the only one; otherwise the scene includes the person.
-        prepared = self._prepare_avatar(avatar) if avatar is not None else None
         prompt = override_prompt or self._scene_prompt(
             concept,
             title,
-            no_person=prepared is not None,
             description=description,
             claim=claim,
-            # The writer's own punchy line names what the video ANSWERS. Left to itself the model
-            # writes its own headline and reaches for the most striking internal statistic, so a
-            # video asking "Will AI Replace ML Engineers?" shipped a thumbnail whose biggest words
-            # were "90% ARCHITECTURE" -- accurate, and it never named the question.
             headline=text,
         )
         base = self._generate_image(prompt)
-        # With no AI scene the face carries the designed card, so show it big; over a real scene it
-        # stays a small corner tag.
-        avatar_scale = (
-            self._settings.thumbnail_avatar_scale
-            if base is not None
-            else max(self._settings.thumbnail_avatar_scale, 0.85)
-        )
-        # The GENERATED thumbnail is a finished frame in its own right -- the director composes the
-        # scene's own in-image labels -- so stamping a title over it just covers the picture it was
-        # asked to make. Text is drawn ONLY on the fallback card, where the background is an abstract
-        # designed gradient that means nothing on its own and would otherwise ship looking blank.
         _write_card(
             text if base is None else "",
             size,
             target,
             base_png=base,
             punchy=True,
-            avatar_path=prepared,
-            avatar_scale=avatar_scale,
         )
-        # ALWAYS return the built prompt so the caller persists it — even when the AI image failed and
-        # only the text card was drawn. Otherwise a regenerated prompt is silently discarded and the
-        # STALE prompt file lingers, which looks exactly like "it reused the old prompt".
         return prompt
 
     def _generate_image(self, prompt: str) -> bytes | None:
@@ -1533,15 +1423,11 @@ class Visuals:
         concept: str,
         title: str,
         *,
-        no_person: bool,
         description: str = "",
         claim: str = "",
         headline: str = "",
     ) -> str:
-        """The thumbnail SCENE image prompt. When the thumbnail director is enabled and an LLM is
-        available, an LLM writes a rich, per-video creative prompt from the video's own DESCRIPTION
-        (with a hard no-text rule); otherwise the built-in template is used. An explicit/saved prompt
-        bypasses this upstream."""
+        """The thumbnail SCENE image prompt. Uses ThumbnailDirector when enabled, else template."""
         if self._llm is not None and self._settings.thumbnail_director_enabled:
             try:
                 from .thumbnail_director import ThumbnailDirector
@@ -1550,7 +1436,6 @@ class Visuals:
                     concept,
                     title=title,
                     niche=self._settings.target_niche,
-                    no_person=no_person,
                     description=description,
                     claim=claim,
                     headline=headline,
@@ -1560,71 +1445,15 @@ class Visuals:
                 directed = None
             if directed:
                 return directed
-            # Enabled + an LLM was available, yet nothing came back (the model call failed — e.g. a
-            # provider outage). Flag it loudly: the render silently uses the plain built-in template,
-            # which is what makes a regenerate look like it "kept the old prompt".
             self._log.warning(
                 "thumbnail_director_unused",
                 hint="the Thumbnail Director produced no prompt (the LLM call likely failed) — using "
                 "the built-in template instead; retry, or check the LLM provider",
             )
-        return _thumbnail_prompt(concept, no_person=no_person)
-
-    def _prepare_avatar(self, path: Path) -> Path:
-        """Return a TRANSPARENT-background avatar for the thumbnail. If the source already has real
-        transparency, use it. Otherwise cut the background out with rembg (cached next to the source
-        as ``<name>.cutout.png``); if rembg is missing or fails, keep the original and log a one-line
-        hint so the thumbnail still renders (a face with a box beats no thumbnail)."""
-        from PIL import Image
-
-        try:
-            if Image.open(path).convert("RGBA").split()[-1].getextrema()[0] < 250:
-                return path  # already has meaningful transparency
-        except Exception:
-            return path
-        cutout = path.with_name(f"{path.stem}.cutout.png")
-        try:
-            if cutout.exists() and cutout.stat().st_mtime >= path.stat().st_mtime:
-                return cutout  # cached from a previous run
-            from rembg import remove
-
-            remove(Image.open(path)).save(cutout)  # RGBA with the background removed
-            self._log.info("avatar_background_removed", cutout=str(cutout))
-            return cutout
-        except Exception as exc:
-            self._log.info(
-                "avatar_cutout_unavailable",
-                hint="pip install rembg to auto-remove the background, or supply a transparent PNG",
-                error=str(exc),
-            )
-            return path
+        return _thumbnail_prompt(concept)
 
 
 # --------------------------------------------------------------------- Pillow
-def _paste_avatar(img, avatar_path: Path, size_wh: tuple[int, int], scale: float = 0.9) -> float:
-    """Composite the operator's face as a LARGE reaction figure flush to the RIGHT edge and bottom-
-    anchored — the high-CTR "face on one side, text on the other" thumbnail layout (not a tiny corner
-    badge). Uses the image's alpha when present (a transparent PNG cuts out cleanly); a broken file is
-    skipped so a thumbnail never fails on it. ``scale`` = the face height as a fraction of the frame.
-    Returns the fraction of the WIDTH the face occupies so the title can reserve the opposite side
-    (0.0 when the image can't be loaded)."""
-    from PIL import Image
-
-    width, height = size_wh
-    try:
-        av = Image.open(avatar_path).convert("RGBA")
-    except Exception:
-        return 0.0
-    target_h = int(height * min(max(scale, 0.3), 1.0))
-    target_w = int(av.width * target_h / max(av.height, 1))
-    max_w = int(width * 0.55)  # the face may own up to ~55% of the width, never the whole frame
-    if target_w > max_w:
-        target_w, target_h = max_w, int(av.height * max_w / max(av.width, 1))
-    av = av.resize((max(1, target_w), max(1, target_h)))
-    img.paste(av, (width - target_w, height - target_h), av)  # flush bottom-right
-    return target_w / width
-
-
 def _write_card(
     text: str,
     size_wh: tuple[int, int],
@@ -1632,13 +1461,10 @@ def _write_card(
     base_png: bytes | None = None,
     *,
     punchy: bool = False,
-    avatar_path: Path | None = None,
-    avatar_scale: float = 0.5,
 ):
     """Render a title card. ``punchy`` = a high-CTR YouTube-thumbnail overlay (bold UPPERCASE, a dark
     bottom scrim, a drop shadow + heavy outline, and numbers/the key word highlighted); otherwise a
-    clean caption card (accent bar + centered shadowed text) used for scene fallbacks. ``avatar_path``
-    composites the operator's face onto the frame before the title is drawn."""
+    clean editorial dark-mode caption card used for scene fallbacks."""
     from PIL import Image, ImageDraw
 
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -1650,21 +1476,12 @@ def _write_card(
             img = Image.blend(img, Image.new("RGB", size_wh, (8, 11, 20)), 0.06)  # keep it BRIGHT
         else:
             img = Image.blend(img, Image.new("RGB", size_wh, (8, 11, 20)), 0.28)
-    elif punchy:
-        img = _thumbnail_fallback_bg(size_wh)  # no AI image -> a DESIGNED thumbnail, never empty
     else:
         img = _thumbnail_fallback_bg(size_wh)  # designed obsidian backdrop with glows + dot-grid
 
-    occupied = 0.0
-    if avatar_path is not None:
-        occupied = _paste_avatar(img, avatar_path, size_wh, avatar_scale)
-
     if punchy:
-        # Blank text means "leave the image alone". It must SKIP the draw rather than pass an empty
-        # string down: _draw_punchy_title substitutes "WATCH THIS" for empty text and lays a dark
-        # scrim under it, so calling it here would stamp a placeholder onto a finished thumbnail.
         if text.strip():
-            _draw_punchy_title(img, text, size_wh, reserve_right=occupied)
+            _draw_punchy_title(img, text, size_wh)
         img.save(target, format="PNG")
         return
 
@@ -1908,23 +1725,6 @@ def _thumbnail_fallback_bg(size_wh: tuple[int, int]):
         fill=(56, 189, 248, 130),
         width=max(2, width // 360),
     )
-    return img
-
-
-def _gradient_bg(size_wh: tuple[int, int]):
-    from PIL import Image, ImageDraw
-
-    width, height = size_wh
-    top, bottom = (30, 41, 59), (2, 6, 23)  # slate-800 -> slate-950
-    img = Image.new("RGB", size_wh)
-    draw = ImageDraw.Draw(img)
-    span = max(1, height - 1)
-    for y in range(height):
-        t = y / span
-        draw.line(
-            [(0, y), (width, y)],
-            fill=tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)),
-        )
     return img
 
 

@@ -30,14 +30,14 @@
 15. [Prompt Library](15-prompt-library.md)
 16. [Template Definitions (All 6)](16-template-definitions-all-6.md)
 17. [CLI Interface](17-cli-interface.md)
-18. [Scheduler](18-scheduler.md)
+18. [Scheduler (External Cron)](18-scheduler.md)
 19. [Output & Package Format Specification](19-output-package-format-specification.md)
-20. [Human Review Dashboard](20-human-review-dashboard.md)
+20. [Human Review & Inspection](20-human-review-dashboard.md)
 21. [Error Handling Strategy](21-error-handling-strategy.md)
 22. [Testing Strategy](22-testing-strategy.md)
 23. [Deployment Instructions](23-deployment-instructions.md)
 24. [Sample Output Examples](24-sample-output-examples.md)
-25. [Notifications & Alerting](25-notifications-alerting.md)
+25. [Budget Cap & Spend Tracking](25-notifications-alerting.md)
 26. [YouTube Shorts Support](26-shorts-support.md)
 
 ---

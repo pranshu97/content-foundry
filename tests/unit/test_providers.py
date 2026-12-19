@@ -377,26 +377,6 @@ def test_google_image_raises_when_every_model_fails():
 
 
 @respx.mock
-def test_pollinations_image_fetches_bytes():
-    respx.get(url__startswith="https://image.pollinations.ai/prompt/").mock(
-        return_value=httpx.Response(
-            200, content=b"JPEGBYTES", headers={"content-type": "image/jpeg"}
-        )
-    )
-    from content_foundry.providers.image import PollinationsImage
-
-    assert PollinationsImage().generate("a shocked developer", size="1280x720") == b"JPEGBYTES"
-
-
-def test_build_image_provider_pollinations(monkeypatch):
-    from content_foundry.config import get_settings, reset_settings_cache
-
-    monkeypatch.setenv("IMAGE_PROVIDER", "pollinations")  # free, no key required
-    reset_settings_cache()
-    assert build_image_provider(get_settings()).name == "pollinations"
-
-
-@respx.mock
 def test_google_image_fast_fails_on_client_error_no_retry():
     route = respx.post(url__startswith="https://generativelanguage.googleapis.com").mock(
         return_value=httpx.Response(400, json={"error": {"message": "Imagen is paid-only"}})
@@ -405,46 +385,7 @@ def test_google_image_fast_fails_on_client_error_no_retry():
 
     with pytest.raises(_ImageClientError):
         GoogleImage("key", "imagen-4.0-fast-generate-001").generate("x")
-    assert route.call_count == 1  # a 4xx is NOT retried, so the fallback kicks in immediately
-
-
-def test_fallback_image_provider_falls_back_on_primary_failure():
-    from content_foundry.providers.image import FallbackImageProvider
-
-    class _BoomImg:
-        name = "boom"
-
-        def generate(self, prompt, size="1024x1024"):
-            raise RuntimeError("primary down")
-
-    class _OKImg:
-        name = "pollinations"
-
-        def __init__(self):
-            self.calls = 0
-
-        def generate(self, prompt, size="1024x1024"):
-            self.calls += 1
-            return b"FALLBACK"
-
-    ok = _OKImg()
-    fb = FallbackImageProvider(_BoomImg(), ok)
-    assert fb.generate("x") == b"FALLBACK"
-    assert ok.calls == 1
-    assert fb.name == "boom"  # reports the primary's (intended) name for metadata
-
-
-def test_build_image_provider_google_primary_pollinations_fallback(monkeypatch):
-    from content_foundry.config import get_settings, reset_settings_cache
-    from content_foundry.providers.image import FallbackImageProvider
-
-    monkeypatch.setenv("IMAGE_PROVIDER", "google")
-    monkeypatch.setenv("IMAGE_FALLBACK_PROVIDER", "pollinations")
-    monkeypatch.setenv("GOOGLE_API_KEY", "gkey")
-    reset_settings_cache()
-    provider = build_image_provider(get_settings())
-    assert isinstance(provider, FallbackImageProvider)
-    assert provider.primary.name == "google" and provider.secondary.name == "pollinations"
+    assert route.call_count == 1  # a 4xx is NOT retried
 
 
 def test_fallback_reraises_without_secondary():
@@ -537,17 +478,12 @@ def test_local_provider_factory(monkeypatch):
     assert llm.secondary is None
 
 
-def test_tts_factory_builds_edge_and_piper(monkeypatch):
+def test_tts_factory_builds_edge(monkeypatch):
     from content_foundry.config import get_settings, reset_settings_cache
 
     monkeypatch.setenv("TTS_PROVIDER", "edge")
     reset_settings_cache()
     assert build_tts_provider(get_settings()).name == "edge"
-
-    monkeypatch.setenv("TTS_PROVIDER", "piper")
-    monkeypatch.setenv("PIPER_MODEL_PATH", "voices/en_US-amy.onnx")
-    reset_settings_cache()
-    assert build_tts_provider(get_settings()).name == "piper"
 
 
 def test_tts_factory_builds_chatterbox(monkeypatch):
@@ -633,30 +569,6 @@ def test_long_pauses_are_compressed_not_flattened_to_one_length():
     outs = [_knee_target(g, **kw) for g in (120, 260, 400, 700, 1200)]
     assert outs == sorted(outs)
     assert len(set(outs)) >= 4
-
-
-def test_pick_voice_alternates_by_run_id_parity():
-    from content_foundry.providers.tts import pick_voice
-
-    assert pick_voice("0001", male="M", female="F", default="D") == "M"  # odd -> male
-    assert pick_voice("0002", male="M", female="F", default="D") == "F"  # even -> female
-    assert pick_voice("0007", male="M", female="F", default="D") == "M"
-    assert pick_voice(None, male="M", female="F", default="D") == "D"  # no run id
-    assert pick_voice("01KWZ9", male="M", female="F", default="D") == "D"  # legacy ULID -> default
-    assert pick_voice("0003", male="", female="", default="D") == "D"  # unset -> default
-
-
-def test_build_tts_provider_alternates_voice_by_run(monkeypatch):
-    from content_foundry.config import get_settings, reset_settings_cache
-
-    monkeypatch.setenv("TTS_PROVIDER", "edge")
-    monkeypatch.setenv("TTS_VOICE_MALE", "en-US-GuyNeural")
-    monkeypatch.setenv("TTS_VOICE_FEMALE", "en-US-AriaNeural")
-    reset_settings_cache()
-    s = get_settings()
-    assert build_tts_provider(s, run_id="0001").voice == "en-US-GuyNeural"  # odd -> male
-    assert build_tts_provider(s, run_id="0002").voice == "en-US-AriaNeural"  # even -> female
-    assert build_tts_provider(s, run_id=None).voice == s.tts_voice_id  # no id -> default
 
 
 def test_resolve_ffmpeg_prefers_configured_path(tmp_path):

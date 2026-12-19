@@ -7,7 +7,6 @@ import pytest
 from content_foundry.config import get_settings, reset_settings_cache
 from content_foundry.errors import BudgetExhaustedError
 from content_foundry.models import RunState, Verdict
-from content_foundry.notifications import NullNotifier
 from content_foundry.pipeline.orchestrator import Orchestrator
 from content_foundry.providers.youtube import DryRunPublisher
 
@@ -29,8 +28,10 @@ def test_budget_cap_aborts_before_spend(monkeypatch, repo, sample_signals, fakes
     repo.set_meta("spend_month", "5.0")  # already over budget
     llm = fakes.LLM()
     orch = Orchestrator(
-        settings, repository=repo, notifier=NullNotifier(), llm_provider=llm,
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        settings,
+        repository=repo,
+        llm_provider=llm,
+        sources=[fakes.DataSource("search", sample_signals)],
     )
     with pytest.raises(BudgetExhaustedError):
         orch.run(from_stage="fetch", to_stage="judge", niche="tech", run_id="BUDGET")
@@ -43,8 +44,10 @@ def test_budget_cap_can_be_disabled(monkeypatch, repo, sample_signals, fakes):
     repo.set_meta("spend_month", "5.0")
     llm = fakes.LLM()
     orch = Orchestrator(
-        settings, repository=repo, notifier=NullNotifier(), llm_provider=llm,
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        settings,
+        repository=repo,
+        llm_provider=llm,
+        sources=[fakes.DataSource("search", sample_signals)],
     )
     result = orch.run(from_stage="fetch", to_stage="judge", niche="tech", run_id="OK")
     assert llm.call_count >= 1  # ran despite being over budget
@@ -55,8 +58,10 @@ def test_fail_fast_aborts_revision_loop(monkeypatch, repo, sample_signals, fakes
     settings = _settings(monkeypatch, FAIL_FAST_SCORE="4.95", MAX_REVISIONS="3")
     llm = fakes.LLM(script_json=generic_payload, judge_json=_LOW_JUDGE)
     orch = Orchestrator(
-        settings, repository=repo, notifier=NullNotifier(), llm_provider=llm,
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        settings,
+        repository=repo,
+        llm_provider=llm,
+        sources=[fakes.DataSource("search", sample_signals)],
     )
     result = orch.run(from_stage="fetch", to_stage="judge", niche="tech", run_id="FF")
     assert result.final_state == RunState.FAILED
@@ -67,8 +72,10 @@ def test_fail_fast_disabled_by_default(monkeypatch, repo, sample_signals, fakes,
     settings = _settings(monkeypatch, MAX_REVISIONS="3")  # FAIL_FAST_SCORE defaults to 0 (off)
     llm = fakes.LLM(script_json=generic_payload, judge_json=_LOW_JUDGE)
     orch = Orchestrator(
-        settings, repository=repo, notifier=NullNotifier(), llm_provider=llm,
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        settings,
+        repository=repo,
+        llm_provider=llm,
+        sources=[fakes.DataSource("search", sample_signals)],
     )
     orch.run(from_stage="fetch", to_stage="judge", niche="tech", run_id="NOFF")
     assert len(repo.get_attempts("NOFF")) == 3  # runs the full loop (contract preserved)
@@ -76,9 +83,13 @@ def test_fail_fast_disabled_by_default(monkeypatch, repo, sample_signals, fakes,
 
 def _producer(settings, fakes, tts, **kw):
     return Orchestrator(
-        settings, notifier=NullNotifier(), dry_run=True,
-        tts_provider=tts, image_provider=None, render_backend=fakes.Render(),
-        publisher=DryRunPublisher(), **kw,
+        settings,
+        dry_run=True,
+        tts_provider=tts,
+        image_provider=None,
+        render_backend=fakes.Render(),
+        publisher=DryRunPublisher(),
+        **kw,
     )
 
 
@@ -86,8 +97,13 @@ def test_resume_reuses_paid_artifacts(monkeypatch, sample_signals, fakes):
     settings = _settings(monkeypatch)  # defaults; shared tmp DB + output dir
     # Phase 1 — produce a voiceover artifact (pays for TTS once).
     tts1 = fakes.TTS(with_timings=True)
-    orch1 = _producer(settings, fakes, tts1, llm_provider=fakes.LLM(),
-                      sources=[fakes.DataSource("adzuna", sample_signals)])
+    orch1 = _producer(
+        settings,
+        fakes,
+        tts1,
+        llm_provider=fakes.LLM(),
+        sources=[fakes.DataSource("search", sample_signals)],
+    )
     r1 = orch1.run(from_stage="fetch", to_stage="voiceover", niche="tech", run_id="RESUME")
     assert r1.final_state == RunState.VOICED
     assert tts1.calls >= 1

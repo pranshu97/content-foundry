@@ -93,3 +93,29 @@ def test_4xx_raises_with_the_detail_attached():
         _raise_for_image_status(_Resp(429, _quota_body("Foo-FreeTier")))
     assert "image API 429" in str(excinfo.value)
     assert "Foo-FreeTier" in str(excinfo.value)
+
+
+def test_google_image_latches_402_credit_depletion_across_subsequent_shots(monkeypatch):
+    """When Google AI Studio returns 402 (prepayment credits depleted), stop re-hitting dead models
+    on every remaining shot in the run."""
+    from content_foundry.providers.image import GoogleImage, _ImageClientError
+
+    img = GoogleImage("fake-key", ["model-a", "model-b"])
+    calls: list[str] = []
+
+    def _fake_gen(model: str, prompt: str) -> bytes:
+        calls.append(model)
+        raise _ImageClientError(
+            "image API 402: RESOURCE_EXHAUSTED | Your prepayment credits are depleted."
+        )
+
+    monkeypatch.setattr(img, "_generate_with", _fake_gen)
+
+    with pytest.raises(_ImageClientError):
+        img.generate("shot 1")
+    assert calls == ["model-a", "model-b"]
+
+    # Subsequent shots fail fast in memory without making another HTTP call!
+    with pytest.raises(_ImageClientError):
+        img.generate("shot 2")
+    assert calls == ["model-a", "model-b"]

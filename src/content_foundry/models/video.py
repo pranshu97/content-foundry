@@ -17,7 +17,7 @@ class VideoAsset(BaseModel):
     duration_sec: float
     resolution: str  # e.g. "1920x1080"
     fps: int
-    backend: str  # ffmpeg | moviepy | avatar
+    backend: str  # ffmpeg
     has_captions: bool
     has_avatar: bool = False  # personal avatar overlay composited onto every frame
     file_size_bytes: int

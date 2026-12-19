@@ -24,7 +24,7 @@ def test_wit_craft_defaults_on_and_can_be_disabled(monkeypatch):
 
 
 def test_enabled_sources_parse(settings):
-    assert settings.enabled_sources_list == ["adzuna", "layoffs", "news"]
+    assert settings.enabled_sources_list == ["search"]
 
 
 def test_thumbnail_and_resolution_parse(settings):
@@ -81,14 +81,7 @@ def test_bad_resolution_raises(monkeypatch):
 
 
 def test_bad_source_raises(monkeypatch):
-    monkeypatch.setenv("ENABLED_SOURCES", "adzuna,bogus")
-    reset_settings_cache()
-    with pytest.raises(ConfigError):
-        get_settings()
-
-
-def test_adzuna_missing_keys_raises(monkeypatch):
-    monkeypatch.setenv("ADZUNA_APP_ID", "")
+    monkeypatch.setenv("ENABLED_SOURCES", "search,bogus")
     reset_settings_cache()
     with pytest.raises(ConfigError):
         get_settings()
@@ -186,27 +179,10 @@ def test_google_image_provider_requires_an_image_key(monkeypatch):
         get_settings()
 
 
-def test_tts_piper_requires_model_path(monkeypatch):
-    monkeypatch.setenv("TTS_PROVIDER", "piper")
-    monkeypatch.setenv("PIPER_MODEL_PATH", "")
-    reset_settings_cache()
-    with pytest.raises(ConfigError):
-        get_settings()
-
-
 def test_disclosure_gate_blocks_auto_public(monkeypatch):
     monkeypatch.setenv("PUBLISH_MODE", "auto")
     monkeypatch.setenv("YOUTUBE_PRIVACY_STATUS", "public")
     monkeypatch.setenv("REQUIRE_MANUAL_DISCLOSURE_BEFORE_PUBLIC", "true")
-    reset_settings_cache()
-    with pytest.raises(ConfigError):
-        get_settings()
-
-
-def test_telegram_requires_creds(monkeypatch):
-    monkeypatch.setenv("NOTIFY_ENABLED", "true")
-    monkeypatch.setenv("NOTIFIER", "telegram")
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
     reset_settings_cache()
     with pytest.raises(ConfigError):
         get_settings()
@@ -226,4 +202,4 @@ def test_credential_status(settings):
     assert "youtube_client_secrets_file" not in status
     # non-secret numeric/text settings must not be flagged as credentials
     assert "llm_max_tokens" not in status
-    assert "telegram_bot_token" in status
+    assert "elevenlabs_api_key" in status

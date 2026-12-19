@@ -13,17 +13,67 @@ if TYPE_CHECKING:
 
 # Facet angles that PIVOT the search to a different subject (career / lifestyle / money) rather than
 # DEEPENING the idea's own subject — used only when the idea's OWN keywords actually ask for them.
-_PIVOT_FACET_WORDS = frozenset({
-    "salary", "salaries", "pay", "compensation", "career", "careers", "recruitment", "recruiting",
-    "hiring", "layoff", "layoffs", "day", "life", "lifestyle",
-})
+_PIVOT_FACET_WORDS = frozenset(
+    {
+        "salary",
+        "salaries",
+        "pay",
+        "compensation",
+        "career",
+        "careers",
+        "recruitment",
+        "recruiting",
+        "hiring",
+        "layoff",
+        "layoffs",
+        "day",
+        "life",
+        "lifestyle",
+    }
+)
 # Grammatical filler that must NOT count as an idea keyword (e.g. "The ML..." must not make a
 # "day in THE life" facet look relevant via the shared word "the").
-_IDEA_STOP = frozenset({
-    "the", "a", "an", "and", "or", "of", "for", "to", "in", "on", "at", "is", "are", "be", "by",
-    "with", "from", "vs", "how", "what", "why", "who", "when", "which", "your", "you", "my", "our",
-    "it", "its", "as", "that", "this", "into", "about", "get", "make",
-})
+_IDEA_STOP = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "of",
+        "for",
+        "to",
+        "in",
+        "on",
+        "at",
+        "is",
+        "are",
+        "be",
+        "by",
+        "with",
+        "from",
+        "vs",
+        "how",
+        "what",
+        "why",
+        "who",
+        "when",
+        "which",
+        "your",
+        "you",
+        "my",
+        "our",
+        "it",
+        "its",
+        "as",
+        "that",
+        "this",
+        "into",
+        "about",
+        "get",
+        "make",
+    }
+)
 
 
 def _select_facets(pool: list[str], count: int, *, idea: str) -> list[str]:
@@ -57,26 +107,6 @@ def build_sources(
     query = niche or settings.target_niche
     enabled = settings.enabled_sources_list
     sources: list[DataSource] = []
-
-    if "adzuna" in enabled and settings.adzuna_app_id and settings.adzuna_app_key:
-        from .adzuna import AdzunaSource
-
-        sources.append(AdzunaSource(settings.adzuna_app_id, settings.adzuna_app_key, query))
-
-    if "layoffs" in enabled and settings.layoffs_feed_url:
-        from .layoffs import LayoffsSource
-
-        sources.append(LayoffsSource(settings.layoffs_feed_url))
-
-    if "news" in enabled and settings.newsapi_key:
-        from .news import NewsSource
-
-        sources.append(NewsSource(settings.newsapi_key, query))
-
-    if "bls" in enabled:
-        from .bls import BLSSource
-
-        sources.append(BLSSource())
 
     if "search" in enabled:
         from .search import SearchSource, build_search_provider

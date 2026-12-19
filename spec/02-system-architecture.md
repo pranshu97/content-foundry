@@ -8,10 +8,9 @@ A **linear, artifact-passing pipeline** with seven stages (three content stages 
 ```mermaid
 flowchart TD
     subgraph Sources["External Data Sources"]
-        A1[Job Postings API]
-        A2[Layoffs Feed]
-        A3[Salary Reports]
-        A4[Industry News]
+        A1[DuckDuckGo Web Search]
+        A2[Tavily / Brave Fallback]
+        A3[Creator --data / --instructions]
     end
 
     Sources --> DF["Agent 1: Data Fetcher"]
@@ -22,7 +21,7 @@ flowchart TD
     DEC -->|REVISE| SG
     DEC -->|FAIL / Template Fatigue| SG2["Regenerate w/ forced structural shift"]
     SG2 --> JG
-    JG -.->|reports| HUMAN["Human Review Dashboard (spot-check)"]
+    JG -.->|report / package.md| HUMAN["Operator Review (CLI + Studio)"]
 
     DEC -->|PASS gate| TTS["Agent 4: Voiceover / TTS"]
     TTS -->|voiceover.json + narration.mp3| VIS["Agent 5: Visuals & Thumbnail"]
@@ -56,16 +55,15 @@ Each artifact carries a `schema_version`, the `run_id`, the producing `stage`, a
 ### 2.5 Component responsibilities
 | Component | Responsibility | Key boundary |
 |-----------|----------------|--------------|
-| **Orchestrator** | Sequences stages, manages run state, enforces revision loop & resumability | Knows nothing about *how* each agent works |
+| **Orchestrator** | Sequences stages, manages run state, enforces revision loop, budget cap & resumability | Knows nothing about *how* each agent works |
 | **Agents** | Each owns one transformation; LLM-backed where relevant | Pure-ish: input artifact → output artifact |
-| **LLM Provider layer** | Abstracts Claude/OpenAI behind one interface; retries, fallback | Agents never call SDKs directly |
-| **Data Source layer** | Pluggable fetchers behind a `DataSource` interface | Generator/Judge never touch the network |
-| **Media Provider layer** | Abstracts TTS, image-gen, B-roll & render backends behind interfaces | Production agents never call vendor SDKs directly |
-| **Publishing layer** | YouTube OAuth + `videos.insert`; sets privacy & disclosure | The only component that touches the channel |
+| **LLM Provider layer** | Abstracts Gemini/Claude/OpenAI/Local behind one interface; retries, fallback | Agents never call SDKs directly |
+| **Data Source layer** | Domain-agnostic web search behind a `DataSource` interface | Generator/Judge never touch the network |
+| **Media Provider layer** | Abstracts TTS, Google image-gen, B-roll & FFmpeg render behind interfaces | Production agents never call vendor SDKs directly |
+| **Publishing layer** | YouTube OAuth + `videos.insert`; sets privacy, disclosure & post-privacy comments | The only component that touches the channel |
 | **Persistence** | DB (run/artifact metadata) + filesystem (artifact & media bodies) | Single source of truth for run state |
-| **CLI / Scheduler** | Entry points that invoke the Orchestrator | Thin — no business logic |
-| **Notifier** | Pushes alerts (Telegram) on key events; tracks spend for low-credit warnings | Best-effort; never blocks/fails a run |
-| **Dashboard** | Read-mostly view over runs, reports, verdicts | Never mutates pipeline logic |
+| **CLI** | Thin Typer entry points (`run`, `report`, `status`, `shots`, `thumbnail`, …) | Thin — no business logic |
+| **Safeguards** | Grounding, synthetic-content disclosure gate & `CreditMonitor` hard budget cap | Enforced deterministically in code |
 
 ### 2.6 Design principles
 - **Determinism where possible:** Fixed seeds/temperature config, content-hash provenance, so a run is reproducible and auditable.

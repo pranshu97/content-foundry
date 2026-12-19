@@ -5,19 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from content_foundry.models import RunState, Verdict
-from content_foundry.notifications import NullNotifier
 from content_foundry.pipeline.orchestrator import Orchestrator
 from content_foundry.providers.youtube import DryRunPublisher
 
 
 def test_full_pipeline_dry_run(settings, sample_signals, fakes):
-    notifier = NullNotifier()
     orch = Orchestrator(
         settings,
-        notifier=notifier,
         dry_run=True,
         llm_provider=fakes.LLM(),
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        sources=[fakes.DataSource("search", sample_signals)],
         tts_provider=fakes.TTS(with_timings=True),
         image_provider=None,
         broll_client=None,
@@ -40,11 +37,6 @@ def test_full_pipeline_dry_run(settings, sample_signals, fakes):
     assert "MANDATORY DISCLOSURE CHECKLIST" in Path(result.package_path).read_text(encoding="utf-8")
     assert result.video_url
 
-    events = [c[0] for c in notifier.sent]
-    assert "run_complete" in events
-    assert "video_uploaded" in events
-    assert "need_validation" in events
-
     run = orch.repo.get_run(result.run_id)
     assert run.state == "PUBLISHED"
     assert run.final_verdict == "PASS"
@@ -56,10 +48,9 @@ def test_render_artifact_written(settings, sample_signals, fakes):
     render = fakes.Render()
     orch = Orchestrator(
         settings,
-        notifier=NullNotifier(),
         dry_run=True,
         llm_provider=fakes.LLM(),
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        sources=[fakes.DataSource("search", sample_signals)],
         tts_provider=fakes.TTS(),
         image_provider=None,
         broll_client=None,
@@ -83,10 +74,9 @@ def test_require_script_approval_pauses_then_resumes(monkeypatch, sample_signals
     def make_orch():
         return Orchestrator(
             s,
-            notifier=NullNotifier(),
             dry_run=True,
             llm_provider=fakes.LLM(),
-            sources=[fakes.DataSource("adzuna", sample_signals)],
+            sources=[fakes.DataSource("search", sample_signals)],
             tts_provider=fakes.TTS(with_timings=True),
             image_provider=None,
             broll_client=None,
@@ -111,7 +101,7 @@ def test_augment_brief_prepends_research_facts(data_brief, fakes):
     from content_foundry.models import ResearchBrief, ResearchPoint
 
     reset_settings_cache()
-    orch = Orchestrator(get_settings(), notifier=NullNotifier(), llm_provider=fakes.LLM())
+    orch = Orchestrator(get_settings(), llm_provider=fakes.LLM())
     research = ResearchBrief(
         run_id="R",
         idea="x",
@@ -134,7 +124,7 @@ def test_augment_brief_ranks_creator_data_above_research(data_brief, fakes):
     from content_foundry.models import ResearchBrief, ResearchPoint
 
     reset_settings_cache()
-    orch = Orchestrator(get_settings(), notifier=NullNotifier(), llm_provider=fakes.LLM())
+    orch = Orchestrator(get_settings(), llm_provider=fakes.LLM())
     orch._run_data = "Our churn fell 12%\nReferrals drive 40% of hires"
     research = ResearchBrief(
         run_id="R",
@@ -167,7 +157,7 @@ def test_resume_reuses_saved_idea_and_research(monkeypatch, data_brief, fakes):
     monkeypatch.setenv("RESEARCH_ENABLED", "true")
     reset_settings_cache()
     settings = get_settings()
-    orch = Orchestrator(settings, notifier=NullNotifier(), llm_provider=fakes.LLM())
+    orch = Orchestrator(settings, llm_provider=fakes.LLM())
     paths = run_paths("7777", settings.output_dir)
     ensure_run_dirs(paths)
     # A prior run already chose an idea and researched it.
@@ -198,10 +188,9 @@ def test_run_persists_and_reuses_instructions(settings, sample_signals, fakes):
     def make_orch():
         return Orchestrator(
             settings,
-            notifier=NullNotifier(),
             dry_run=True,
             llm_provider=fakes.LLM(),
-            sources=[fakes.DataSource("adzuna", sample_signals)],
+            sources=[fakes.DataSource("search", sample_signals)],
             tts_provider=fakes.TTS(),
             image_provider=None,
             broll_client=None,
@@ -234,10 +223,9 @@ def test_run_resolves_persists_and_reuses_creator_data(settings, sample_signals,
     def make_orch():
         return Orchestrator(
             settings,
-            notifier=NullNotifier(),
             dry_run=True,
             llm_provider=fakes.LLM(),
-            sources=[fakes.DataSource("adzuna", sample_signals)],
+            sources=[fakes.DataSource("search", sample_signals)],
             tts_provider=fakes.TTS(),
             image_provider=None,
             broll_client=None,
@@ -276,7 +264,7 @@ def test_plan_instructions_routes_research_and_script(monkeypatch, fakes):
         "avoid": ["that the interview is a pure coding test"],
         "terminology": ["Lean Hire"],
     }
-    orch = Orchestrator(s, notifier=NullNotifier(), llm_provider=fakes.LLM(script_json=plan_json))
+    orch = Orchestrator(s, llm_provider=fakes.LLM(script_json=plan_json))
     orch._run_instructions = "deliver actual rubrics; show a feedback form; explain the matrix"
     paths = run_paths("8888", s.output_dir)
     ensure_run_dirs(paths)
@@ -304,7 +292,7 @@ def test_plan_instructions_is_a_noop_when_disabled(monkeypatch, fakes):
     monkeypatch.setenv("INSTRUCTION_PLANNER_ENABLED", "false")
     reset_settings_cache()
     s = get_settings()
-    orch = Orchestrator(s, notifier=NullNotifier(), llm_provider=fakes.LLM())
+    orch = Orchestrator(s, llm_provider=fakes.LLM())
     orch._run_instructions = orch._research_focus_text = orch._script_directions_text = "raw steer"
     paths = run_paths("8889", s.output_dir)
     ensure_run_dirs(paths)
@@ -330,7 +318,6 @@ def test_idea_chooser_picks_from_proposed(monkeypatch, data_brief, fakes):
 
     orch = Orchestrator(
         settings,
-        notifier=NullNotifier(),
         llm_provider=fakes.LLM(script_json=["Idea A", "Idea B", "Idea C"]),
         idea_chooser=chooser,
     )
@@ -361,7 +348,6 @@ def test_idea_chosen_index_is_correct_for_a_proven_pick(monkeypatch, data_brief,
 
     orch = Orchestrator(
         settings,
-        notifier=NullNotifier(),
         llm_provider=fakes.LLM(script_json=["Idea A", "Idea B"]),
         idea_chooser=lambda ideas: ideas[0],  # pick the proven (tagged) line
     )

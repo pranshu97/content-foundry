@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from content_foundry.agents.script_generator import _str_or_none
-from content_foundry.production.sound_design import mix_sfx, plan_sfx_positions
+from content_foundry.production.sound_design import plan_sfx_positions
 from content_foundry.providers.sfx import NullSfxClient, SfxLibrary
 
 # The 10 sound effects shipped with the repo.
@@ -61,41 +61,6 @@ def test_dropped_effect_does_not_block_a_later_one():
     positions = plan_sfx_positions([(10.0, 30.0), (10.5, 1.0), (99.0, 1.0)])
     assert positions[1] is None
     assert positions[2] == 99.0
-
-
-def test_mix_sfx_is_noop_when_nothing_resolves(tmp_path):
-    class _NoneClient:
-        def resolve(self, keyword):
-            return None
-
-    out = tmp_path / "mixed.mp3"
-    assert mix_sfx("narration.mp3", [(0.0, "whoosh")], _NoneClient(), out) is False
-    assert not out.exists()
-
-
-def test_mix_sfx_is_noop_with_empty_cues(tmp_path):
-    class _Client:
-        def resolve(self, keyword):
-            return "x.mp3"
-
-    out = tmp_path / "mixed.mp3"
-    assert mix_sfx("narration.mp3", [], _Client(), out) is False
-    assert not out.exists()
-
-
-def test_mix_sfx_returns_false_on_undecodable_narration(tmp_path):
-    # A mixing failure (e.g. a narration file pydub/ffmpeg can't decode) must NEVER crash the
-    # render — it degrades to the plain narration by returning False.
-    bad = tmp_path / "narration.mp3"
-    bad.write_bytes(b"definitely not a real mp3 file")
-
-    class _Client:
-        def resolve(self, keyword):
-            return str(_SOUNDS / "whoosh.mp3")
-
-    out = tmp_path / "mixed.mp3"
-    assert mix_sfx(str(bad), [(0.0, "whoosh")], _Client(), out) is False
-    assert not out.exists()
 
 
 def test_relative_gain_targets_narration_loudness():

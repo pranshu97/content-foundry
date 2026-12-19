@@ -52,68 +52,6 @@ def plan_sfx_positions(cues: Sequence[tuple[float, float]]) -> list[float | None
     return positions
 
 
-def mix_sfx(
-    narration_path: str,
-    cues: Sequence[tuple[float, str]],
-    sfx_client,
-    out_path: str | Path,
-    *,
-    gain_db: float = -8.0,
-    max_len_sec: float = 0.0,
-) -> bool:
-    """Overlay each resolved SFX onto the narration at its ``start`` (seconds) and write ``out_path``.
-
-    ``gain_db`` is applied RELATIVE TO THE NARRATION's loudness (e.g. -8 => each effect sits 8 dB under
-    the voice), so a loud stock clip is tamed to a predictable level and lowering the value reliably
-    makes effects quieter. ``max_len_sec`` is the silent beat the voiceover reserved ahead of the
-    narration for this effect: anything longer is trimmed (with a short fade) so a 3 s stock clip
-    can't run past the gap and play over the first words. Returns True when the mixed file was written
-    (at least one cue resolved to a real clip), else False so the caller keeps the original narration.
-    A bad clip is skipped, never fatal.
-    """
-    resolved: list[tuple[float, str]] = []
-    for start, keyword in cues:
-        path = sfx_client.resolve(keyword) if keyword else None
-        if path:
-            resolved.append((max(0.0, float(start)), path))
-    if not resolved:
-        return False
-    try:
-        from pydub import AudioSegment  # lazy: optional dependency
-    except ImportError:  # pragma: no cover - pydub optional
-        return False
-
-    try:
-        base = AudioSegment.from_file(narration_path)
-        base_dbfs = (
-            base.dBFS
-        )  # the voice's loudness -> every SFX is set RELATIVE to it (not its own)
-        loaded: list[tuple[float, Any]] = []
-        for start, path in sorted(resolved, key=lambda c: c[0]):
-            try:
-                sfx = AudioSegment.from_file(path)
-                sfx = sfx.apply_gain(_relative_gain(base_dbfs, sfx.dBFS, gain_db))
-                # Keep the effect inside the silence reserved for it, fading rather than hard-cutting.
-                if max_len_sec > 0 and len(sfx) > max_len_sec * 1000:
-                    sfx = sfx[: int(max_len_sec * 1000)].fade_out(_SFX_FADE_MS)
-            except Exception:  # pragma: no cover - a bad clip must not kill the render
-                continue
-            loaded.append((start, sfx))
-        positions = plan_sfx_positions([(start, len(sfx) / 1000.0) for start, sfx in loaded])
-        for (_, sfx), position in zip(loaded, positions, strict=True):
-            if position is None:
-                continue
-            base = base.overlay(sfx, position=int(position * 1000))
-        out = Path(out_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        base.export(str(out), format="mp3")
-    except Exception:
-        # Mixing must NEVER break the render (e.g. an undecodable narration) — fall back to the
-        # untouched narration by reporting failure to the caller.
-        return False
-    return True
-
-
 def _write_pcm16_wav(path: Path, samples, sample_rate: int = 44100) -> Path:
     """Write a float32/float64 [-1, 1] mono numpy array as 16-bit PCM WAV."""
     import wave

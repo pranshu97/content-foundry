@@ -9,7 +9,6 @@ import httpx
 import pytest
 import respx
 
-from content_foundry.agents.judge_checks import average_sentence_words, comment_friction_report
 from content_foundry.agents.renderer import Renderer
 from content_foundry.agents.scene_image_director import (
     DualPromptResult,
@@ -123,6 +122,14 @@ def test_config_cross_field_validators_reject_inverted_bounds(monkeypatch) -> No
     monkeypatch.setenv("OPENING_BEAT_MAX_SEC", "5.0")
     monkeypatch.setenv("PROGRAMMATIC_ANCHOR_MIN_SEC", "70.0")
     monkeypatch.setenv("PROGRAMMATIC_ANCHOR_MAX_SEC", "50.0")
+    reset_settings_cache()
+    with pytest.raises(ConfigError):
+        get_settings()
+
+    monkeypatch.setenv("PROGRAMMATIC_ANCHOR_MIN_SEC", "45.0")
+    monkeypatch.setenv("PROGRAMMATIC_ANCHOR_MAX_SEC", "60.0")
+    monkeypatch.setenv("MIN_TEMPLATE_DURATION_SEC", "14.0")
+    monkeypatch.setenv("MAX_TEMPLATE_DURATION_SEC", "10.0")
     reset_settings_cache()
     with pytest.raises(ConfigError):
         get_settings()
@@ -456,14 +463,12 @@ def test_spoken_citation_offloading_and_comment_friction_generation(monkeypatch,
     script = ScriptGenerator(s, fakes.LLM(script_json=payload)).run(
         "R1", brief, get_template("contrarian")
     )
-    ok, note = comment_friction_report(script, target_ratio=0.60)
-    assert ok is True, note
     cf_scenes = [sc for sc in script.scenes if sc.is_comment_friction]
     assert len(cf_scenes) == 1
     assert cf_scenes[0].index == 3  # round(5 * 0.60) == 3
+    assert cf_scenes[0].discussion_question
     assert len((cf_scenes[0].discussion_question or "").split()) <= 6
     assert script.scenes[0].visual_source == "Adzuna"
-    assert average_sentence_words(script) > 0
 
 
 def test_procedural_sfx_and_ambient_bed_mix_cleanly(tmp_path: Path) -> None:
@@ -696,32 +701,6 @@ def test_storyboard_critic_selectively_regenerates_only_failing_ai_shots(monkeyp
     assert "hooded hacker" not in beats[3].prompt.lower()
 
 
-@respx.mock
-def test_pollinations_fast_fails_and_latches_on_402_without_duplicate_fallback(monkeypatch) -> None:
-    from content_foundry.providers import build_image_provider
-    from content_foundry.providers.image import (
-        FallbackImageProvider,
-        PollinationsImage,
-        _ImageClientError,
-    )
-
-    monkeypatch.setenv("IMAGE_PROVIDER", "pollinations")
-    monkeypatch.setenv("IMAGE_FALLBACK_PROVIDER", "pollinations")
-    reset_settings_cache()
-    prov = build_image_provider(get_settings())
-    assert not isinstance(prov, FallbackImageProvider)
-
-    route = respx.get(url__startswith="https://image.pollinations.ai/prompt/").mock(
-        return_value=httpx.Response(402, text="Payment Required")
-    )
-    pol = PollinationsImage()
-    for _ in range(4):
-        with pytest.raises(_ImageClientError):
-            pol.generate("modern glass hallway", size="1920x1080")
-    # 2 single-shot attempts trip the paywall latch; calls 3 and 4 make ZERO HTTP requests.
-    assert route.call_count == 2
-
-
 def test_motion_graphics_director_authors_complete_props_and_is_fakellm_safe(fakes) -> None:
     from content_foundry.production.visual_router import author_motion_graphics_props
 
@@ -849,3 +828,127 @@ def test_taper_join_weights_smooths_internal_pause_cuts_without_changing_length(
     out_wav = tmp_path / "mixed.wav"
     assert mix_studio_audio(narr_wav, out_wav, ambient_enabled=True, work_dir=tmp_path / "w")
     assert out_wav.is_file() and out_wav.read_bytes()[:4] == b"RIFF"
+
+
+def test_planned_beats_eliminate_micro_flashes_and_cap_consecutive_cards(
+    monkeypatch, good_script
+) -> None:
+    """Regression for run 0053: comma-stubs ('In a single week,', 'they froze it', 'See you in the
+    next one!') must never produce 0.7-3.5s micro-cards, consecutive cards after 0:30 stay <= 2,
+    and importing visual_router cold in a fresh interpreter never hits a circular import."""
+    import subprocess
+    import sys
+
+    from content_foundry.agents.visuals import _cut_pace, narration_windows
+    from content_foundry.models import SceneCue
+    from content_foundry.production.visual_router import (
+        build_planned_beats,
+        can_redirect_beat_to_graphic,
+        route_visual_storyboard,
+    )
+
+    # 1. Cold import of visual_router before content_foundry.agents must succeed cleanly.
+    proc = subprocess.run(
+        [sys.executable, "-c", "import content_foundry.production.visual_router"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    monkeypatch.setenv("ENABLE_PROGRAMMATIC_GRAPHICS", "true")
+    monkeypatch.setenv("MIN_TEMPLATE_DURATION_SEC", "6.0")
+    monkeypatch.setenv("MAX_TEMPLATE_DURATION_SEC", "12.5")
+    monkeypatch.setenv("MAX_CONSECUTIVE_GRAPHICS", "2")
+    monkeypatch.setenv("VIDEO_SPEED", "1.04")
+    reset_settings_cache()
+    s = get_settings()
+
+    s0_narr = (
+        "In a single week, Bitcoin dropped roughly 14 percent toward 51,000 dollars as headlines "
+        "screamed that AI broke internet encryption. Behind the scenes, the NSA issued an urgent "
+        "advisory while rivals published a joint statement. This is not sci-fi alarmism. This is "
+        "a story about symbolic search colliding with enterprise migration timelines across defense "
+        "networks."
+    )
+    s1_narr = (
+        "The agency did not freeze encryption research because a superintelligent AI broke math; "
+        "they froze it because symbolic search shortens legacy migration timelines faster than "
+        "procurement cycles adapt. Compare hybrid lattice handshakes versus classical certificates "
+        "across 73% of web traffic, where 60,000 endpoints face strict 20ms latency budgets. "
+        "Architecture pipelines route requests into post-quantum gateways before token validation. "
+        "If this helped clarify the headlines, hit like and subscribe. See you in the next one!"
+    )
+    sc = good_script.model_copy(
+        update={
+            "scenes": [
+                SceneCue(
+                    index=0,
+                    narration=s0_narr,
+                    on_screen_text="CRYPTO WARS 2.0",
+                    b_roll_keywords=["server hall", "desk", "corridor", "rack", "fiber", "screen"],
+                    cut="fast",
+                ),
+                SceneCue(
+                    index=1,
+                    narration=s1_narr,
+                    on_screen_text="MIGRATION SPRINT",
+                    b_roll_keywords=["lab", "router", "engineer", "terminal", "cable", "hallway"],
+                    cut="fast",
+                ),
+            ]
+        }
+    )
+    words0 = s0_narr.split()
+    words1 = s1_narr.split()
+    wt = [
+        WordTiming(word=w, start=i * (44.0 / len(words0)), end=(i + 1) * (44.0 / len(words0)))
+        for i, w in enumerate(words0)
+    ] + [
+        WordTiming(
+            word=w,
+            start=44.0 + i * (52.0 / len(words1)),
+            end=44.0 + (i + 1) * (52.0 / len(words1)),
+        )
+        for i, w in enumerate(words1)
+    ]
+    vo = VoiceoverAsset(
+        run_id="R0053",
+        audio_path="assets/narration.mp3",
+        duration_sec=96.0,
+        sample_rate=22050,
+        voice_id="v",
+        provider="fake",
+        word_timings=wt,
+        scene_timings=[
+            SceneTiming(scene_index=0, start=0.0, end=44.0),
+            SceneTiming(scene_index=1, start=44.0, end=96.0),
+        ],
+        provenance=Provenance(produced_by="test"),
+    )
+
+    beats = build_planned_beats(
+        sc, vo, s, narration_windows_fn=narration_windows, cut_pace_fn=_cut_pace
+    )
+    # Zero <4.5s micro-flashes ("In a single week,", "they froze it", "See you in the next one!"),
+    # and every beat stays within max_template_duration_sec!
+    assert all(b.viewer_duration >= 4.5 for b in beats), [b.viewer_duration for b in beats]
+    assert all(b.viewer_duration <= 12.85 for b in beats), [b.viewer_duration for b in beats]
+
+    routed = route_visual_storyboard(beats, s, video_title="Why NSA Stepped In")
+    # Consecutive programmatic_graphic streak after 0:30 never exceeds max_consecutive_graphics=2.
+    streak = 0
+    for b in routed:
+        if b.viewer_start >= 30.0:
+            if b.visual_type == "programmatic_graphic":
+                streak += 1
+                assert streak <= 2
+            else:
+                streak = 0
+        if (
+            b.visual_type == "programmatic_graphic"
+            and streak == 2
+            and b.global_index + 1 < len(routed)
+        ):
+            assert not can_redirect_beat_to_graphic(routed, b.global_index + 1, s)

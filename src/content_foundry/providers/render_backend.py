@@ -1,4 +1,4 @@
-"""Render-backend protocol + ffmpeg/moviepy/avatar adapters (Ch. 12.4). Imports lazy."""
+"""Render-backend protocol + FFmpeg hardware/software video adapter (Ch. 12.4). Imports lazy."""
 
 from __future__ import annotations
 
@@ -360,7 +360,7 @@ class FfmpegBackend:
                     # last-resort safety when the clip length can't be probed, so we never loop.
                     v = ffmpeg.input(path).video
                     clen = _probe_seconds(path)
-                    if clen and clen + 0.05 < d:
+                    if not is_prog and clen and clen + 0.05 < d:
                         v = v.filter("setpts", f"{d / clen:.6f}*PTS")
                     out_w, out_h = int(width), int(height)
                     if is_prog:
@@ -636,22 +636,3 @@ def _run_intro(  # pragma: no cover - requires ffmpeg
                 with contextlib.suppress(OSError):
                     os.remove(tmp)
     return False
-
-
-class MoviePyBackend:  # pragma: no cover - optional heavy backend
-    name = "moviepy"
-
-    def render(self, **kwargs: object) -> str:
-        raise RenderError("MoviePyBackend is optional and not enabled in this build.")
-
-
-class AvatarBackend:  # pragma: no cover - optional talking-head backend
-    name = "avatar"
-
-    def __init__(self, provider: str, api_key: str, fallback: RenderBackend | None = None) -> None:
-        self._provider = provider
-        self._api_key = api_key
-        self._fallback = fallback
-
-    def render(self, **kwargs: object) -> str:
-        raise RenderError("AvatarBackend requires a configured HeyGen/D-ID provider.")

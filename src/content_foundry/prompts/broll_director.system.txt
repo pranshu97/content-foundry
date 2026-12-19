@@ -51,11 +51,13 @@ HARD RULES:
   When a line is abstract or emotional (stress, growth, momentum, pressure), show a real PERSON in the
   video's world feeling or doing that thing, never an abstract stock cliché (fire, storms, clocks).
 - BANNED unless the narration is LITERALLY about that subject: doctors, stethoscopes, hospitals;
-  animals, pets, vets, farms; factory robots, assembly lines, heavy machinery; soldiers, weapons.
-  Stock sites map medical / animal / industrial words to those clips even in an unrelated video, so if
-  a literal query would pull one, rewrite it to the equivalent action in THIS video's world. (A
-  "doctor with a stethoscope" query is how the cat-at-the-vet clip sneaks into a non-medical video —
-  do not write it unless the video is actually about medicine.)
+  animals, pets, vets, farms; factory robots, assembly lines, heavy machinery, construction sites,
+  welding, steel rebar, concrete pouring, traffic CCTV; soldiers, weapons; AND NEVER query "subscribe
+  button", "like button", "thumbs up", "YouTube icon", "animation", or "green screen" (for closing CTA
+  lines, show a real person wrapping up work, e.g. "engineer closing laptop desk").
+  Stock sites map medical / animal / industrial / construction words ("infrastructure", "platform",
+  "pipeline", "gauge", "runway") to literal rebar/concrete/speedometers even in a software video, so
+  translate abstract tech nouns into concrete software/office actions in THIS video's world.
 - SHORT + LITERAL: 3 to 5 plain words a stock-footage site actually matches. No articles or filler,
   no full sentences, and NEVER abstract or metaphorical words ("success", "growth", "power", "money",
   "future", "journey", "mindset") — stock sites map those to random, off-topic clips (babies,

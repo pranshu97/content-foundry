@@ -1,4 +1,4 @@
-"""TTS provider protocol + ElevenLabs/OpenAI adapters (Ch. 10.5). SDKs imported lazily."""
+"""TTS provider protocol + ElevenLabs / Edge / Chatterbox / IndexTTS-2 adapters (Ch. 10.5). SDKs imported lazily."""
 
 from __future__ import annotations
 
@@ -38,15 +38,6 @@ TONE_WEIGHTS: dict[str, dict[str, float]] = {
 }
 TONE_FEATURES = ("density", "dynamics", "pitch", "pace")
 DEFAULT_TONE = "neutral"
-
-
-def pick_voice(run_id: str | None, *, male: str, female: str, default: str) -> str:
-    """Alternate the narrator by run-id parity — male for ODD numeric ids, female for EVEN — so
-    consecutive videos don't sound identical. Falls back to ``default`` when the male/female voices
-    aren't configured or the run id isn't a plain number (e.g. a legacy ULID)."""
-    if run_id is not None and str(run_id).isdigit() and (male or female):
-        return (male if int(run_id) % 2 == 1 else female) or default
-    return default
 
 
 class ElevenLabsTTS:
@@ -104,26 +95,6 @@ def _parse_elevenlabs_timestamps(result: object) -> list[WordTiming] | None:
     if word:
         timings.append(WordTiming(word=word, start=w_start or 0.0, end=w_end))
     return timings or None
-
-
-class OpenAITTS:
-    name = "openai"
-
-    def __init__(self, api_key: str, voice_id: str, model: str = "tts-1") -> None:
-        self._api_key = api_key
-        self._voice = voice_id
-        self.voice = voice_id
-        self._model = model
-        self.sample_rate = 24000
-
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=0.5, max=8), reraise=True)
-    def synthesize(self, text: str) -> tuple[bytes, list[WordTiming] | None]:
-        import openai  # lazy
-
-        client = openai.OpenAI(api_key=self._api_key)
-        resp = client.audio.speech.create(model=self._model, voice=self._voice, input=text)
-        # OpenAI TTS has no word timings -> alignment fallback handles it.
-        return resp.read(), None
 
 
 class EdgeTTS:
@@ -186,60 +157,6 @@ def _split_boundary(chunk: dict) -> list[WordTiming]:
     ]
 
 
-class PiperTTS:
-    """Piper — fully offline neural TTS. Free, runs locally; needs a downloaded ``.onnx`` voice.
-
-    Install: ``pip install piper-tts`` and download a voice (``.onnx`` + ``.onnx.json``) from
-    https://huggingface.co/rhasspy/piper-voices . Outputs WAV, transcoded to mp3 via ffmpeg.
-    """
-
-    name = "piper"
-
-    def __init__(self, model_path: str, executable: str = "piper") -> None:
-        self._model_path = model_path
-        self._exe = executable or "piper"
-        self.voice = ""  # model-based; no named voice
-        self.sample_rate = 22050
-
-    @retry(stop=stop_after_attempt(2), wait=wait_exponential(multiplier=0.5, max=4), reraise=True)
-    def synthesize(self, text: str) -> tuple[bytes, list[WordTiming] | None]:
-        wav = self._piper_wav(text)
-        duration, rate = _wav_duration(wav)
-        if rate:
-            self.sample_rate = rate
-        mp3 = _wav_to_mp3(wav)
-        return mp3, (_even_word_timings(text, duration) or None)
-
-    def _piper_wav(self, text: str) -> bytes:
-        import shutil
-        import subprocess
-        import tempfile
-        from pathlib import Path
-
-        if not self._model_path or not Path(self._model_path).exists():
-            raise TTSError(
-                f"Piper voice model not found at PIPER_MODEL_PATH={self._model_path!r}. "
-                "Download a .onnx voice from https://huggingface.co/rhasspy/piper-voices"
-            )
-        if shutil.which(self._exe) is None:
-            raise TTSError(
-                f"Piper executable {self._exe!r} not on PATH. Run `pip install piper-tts`."
-            )
-        with tempfile.TemporaryDirectory() as td:
-            out = Path(td) / "out.wav"
-            proc = subprocess.run(
-                [self._exe, "-m", self._model_path, "-f", str(out)],
-                input=text.encode("utf-8"),
-                capture_output=True,
-                check=False,
-            )
-            if proc.returncode != 0 or not out.exists():
-                raise TTSError(
-                    f"Piper synthesis failed: {proc.stderr.decode('utf-8', 'ignore')[:200]}"
-                )
-            return out.read_bytes()
-
-
 # Emotion vectors for IndexTTS-2, in ITS documented order:
 # [happy, angry, sad, afraid, disgusted, melancholic, surprised, calm].
 # Deliberately LOW intensities. This model will happily sound theatrical, which on an explainer
@@ -259,8 +176,8 @@ class IndexTTS2:
 
     It cannot share this interpreter: IndexTTS-2 needs numpy>=2 and a newer transformers, while
     Chatterbox pins numpy<2 + transformers 4.44. So it lives in its own venv and is driven through
-    ``indextts2_worker.py`` over a line protocol (the same out-of-process shape ``PiperTTS`` uses,
-    but persistent -- loading the model takes tens of seconds and a video is dozens of chunks).
+    ``indextts2_worker.py`` over a persistent line protocol (loading the model takes tens of seconds
+    and a video is dozens of chunks).
 
     Setup is in the README of https://github.com/index-tts/index-tts ; point ``INDEXTTS_PYTHON`` at
     that checkout's ``.venv`` interpreter and ``INDEXTTS_MODEL_DIR`` at its ``checkpoints``.
@@ -432,18 +349,16 @@ class IndexTTS2:
         import torch
         import torchaudio
 
-        from .text_normalize import prepare_tts_text
-
         if not self._reference or not Path(self._reference).exists():
             raise TTSError(
                 f"Cloning reference clip not found at TTS_REFERENCE_CLIP={self._reference!r}."
             )
-        spoken = prepare_tts_text(text, self._pronunciations)
+        chunks, sentence_groups = _plan_sentence_chunks(text, self._pronunciations, max_chars=250)
         vector = self._emotion_vector()
         speaker = str(Path(self._conditioning_clip()).resolve())
         pieces = []
+        chunk_durations: list[float] = []
         with tempfile.TemporaryDirectory() as td:
-            chunks = _chunk_for_tts(spoken, max_chars=250, single_sentence=True)
             for i, chunk in enumerate(chunks):
                 out = str(Path(td) / f"chunk_{i}.wav")
                 job = {
@@ -473,6 +388,7 @@ class IndexTTS2:
                     ratio=self._pause_ratio,
                 )
                 pieces.append(piece)
+                gap_samples = 0
                 if i < len(chunks) - 1:
                     gap_ms = max(
                         0,
@@ -482,12 +398,22 @@ class IndexTTS2:
                     gap = int(self.sample_rate * gap_ms / 1000)
                     if gap > 0:
                         pieces.append(piece.new_zeros((piece.shape[0], gap)))
+                        gap_samples = gap
+                sr_f = float(self.sample_rate or 22050)
+                chunk_durations.append((int(piece.shape[-1]) + gap_samples) / sr_f)
             if not pieces:
                 raise TTSError("IndexTTS-2 produced no audio (the scene narration was empty).")
             wav = torch.cat(pieces, dim=-1) if len(pieces) > 1 else pieces[0]
         duration = float(wav.shape[-1]) / float(self.sample_rate or 22050)
         mp3 = _wav_to_mp3(_tensor_to_wav_bytes(wav, self.sample_rate))
-        return mp3, (_even_word_timings(text, duration) or None)
+        timings = sentence_chunk_word_timings(
+            text,
+            sentence_groups,
+            chunk_durations,
+            self._pronunciations,
+            total_duration=duration,
+        )
+        return mp3, (timings or None)
 
 
 def _ensure_perth_watermarker() -> None:
@@ -656,23 +582,21 @@ class ChatterboxTTS:
     def synthesize(self, text: str) -> tuple[bytes, list[WordTiming] | None]:
         from pathlib import Path
 
-        from .text_normalize import prepare_tts_text
-
         if not self._reference or not Path(self._reference).exists():
             raise TTSError(
                 f"Cloning reference clip not found at TTS_REFERENCE_CLIP={self._reference!r}. "
                 "Record a short (~15-30s) clean WAV of your voice and point this setting at it."
             )
         model = self._load()
-        spoken = prepare_tts_text(text, self._pronunciations)
+        chunks, sentence_groups = _plan_sentence_chunks(text, self._pronunciations, max_chars=250)
         # Chatterbox generates at most ~1000 tokens (~40s) PER CALL, so a long scene voiced in one
         # shot is TRUNCATED mid-sentence and the video then cuts to the next scene before the line
         # finishes. Split into protected single-sentence chunks and stitch cleanly.
         import torch
 
         reference = self._conditioning_clip()
-        chunks = _chunk_for_tts(spoken, max_chars=250, single_sentence=True)
         pieces = []
+        chunk_durations: list[float] = []
         for i, chunk in enumerate(chunks):
             try:
                 wav = model.generate(
@@ -697,6 +621,7 @@ class ChatterboxTTS:
                 ratio=self._pause_ratio,
             )
             pieces.append(piece)
+            gap_samples = 0
             if i < len(chunks) - 1:
                 gap_ms = max(
                     0,
@@ -706,6 +631,9 @@ class ChatterboxTTS:
                 gap = int(self.sample_rate * gap_ms / 1000)
                 if gap > 0:
                     pieces.append(piece.new_zeros((piece.shape[0], gap)))
+                    gap_samples = gap
+            sr_f = float(self.sample_rate or 24000)
+            chunk_durations.append((int(piece.shape[-1]) + gap_samples) / sr_f)
         if not pieces:
             raise TTSError("Chatterbox produced no audio (the scene narration was empty).")
         wav = torch.cat(pieces, dim=-1) if len(pieces) > 1 else pieces[0]
@@ -713,7 +641,14 @@ class ChatterboxTTS:
         # can't parse torchaudio's float WAV (it would yield 0 and silently drop the word timings).
         duration = float(wav.shape[-1]) / float(self.sample_rate or 24000)
         wav_bytes = _tensor_to_wav_bytes(wav, self.sample_rate)
-        return _wav_to_mp3(wav_bytes), (_even_word_timings(text, duration) or None)
+        timings = sentence_chunk_word_timings(
+            text,
+            sentence_groups,
+            chunk_durations,
+            self._pronunciations,
+            total_duration=duration,
+        )
+        return _wav_to_mp3(wav_bytes), (timings or None)
 
 
 def _tensor_to_wav_bytes(wav, sample_rate: int) -> bytes:
@@ -1158,6 +1093,113 @@ def _even_word_timings(text: str, duration: float) -> list[WordTiming]:
         return []
     step = duration / len(words)
     return [WordTiming(word=w, start=i * step, end=(i + 1) * step) for i, w in enumerate(words)]
+
+
+def spoken_word_weights(
+    words: list[str], pronunciations: dict[str, str] | None = None
+) -> list[float]:
+    """Relative spoken duration weight per token using expanded phoneme/letter length + punctuation pauses."""
+    if not words:
+        return []
+    from .text_normalize import prepare_tts_text
+
+    weights: list[float] = []
+    for rw in words:
+        try:
+            sp = prepare_tts_text(rw, pronunciations)
+        except Exception:
+            sp = rw
+        alpha = sum(1 for ch in sp if ch.isalpha())
+        stripped = rw.rstrip(_PAUSE_TRAILING)
+        tail = stripped[-1] if stripped else ""
+        pause_bonus = 4.5 if tail in ".!?" else (2.0 if tail in ",;:" else 0.0)
+        weights.append(max(1.5, float(alpha)) + pause_bonus)
+    return weights
+
+
+def weighted_word_timings(
+    text: str,
+    duration: float,
+    pronunciations: dict[str, str] | None = None,
+    *,
+    start_offset: float = 0.0,
+) -> list[WordTiming]:
+    """Distribute ``duration`` across ``text.split()`` proportionally to spoken token + pause length."""
+    words = text.split()
+    if not words or duration <= 0:
+        return []
+    weights = spoken_word_weights(words, pronunciations)
+    total = sum(weights) or float(len(words))
+    out: list[WordTiming] = []
+    cur = start_offset
+    last = len(words) - 1
+    for i, (w, wt) in enumerate(zip(words, weights, strict=True)):
+        nxt = (start_offset + duration) if i == last else (cur + duration * (wt / total))
+        out.append(WordTiming(word=w, start=cur, end=nxt))
+        cur = nxt
+    return out
+
+
+def _plan_sentence_chunks(
+    text: str,
+    pronunciations: dict[str, str] | None = None,
+    *,
+    max_chars: int = 250,
+) -> tuple[list[str], list[tuple[str, int]]]:
+    """Return ``(flat_chunks, [(raw_sentence, sub_chunk_count), ...])`` so synthesis emits the exact
+    same protected single-sentence chunks while locking word timings to each sentence's measured audio."""
+    from .text_normalize import prepare_tts_text
+
+    raw_sents = split_tts_sentences(text)
+    grouped: list[tuple[str, int]] = []
+    flat: list[str] = []
+    for rs in raw_sents:
+        sp = prepare_tts_text(rs, pronunciations)
+        subs = _chunk_for_tts(sp, max_chars=max_chars, single_sentence=True)
+        if subs:
+            grouped.append((rs, len(subs)))
+            flat.extend(subs)
+    if not flat:
+        spoken = prepare_tts_text(text, pronunciations)
+        flat = _chunk_for_tts(spoken, max_chars=max_chars, single_sentence=True)
+        if flat:
+            grouped = [(text, len(flat))]
+    return flat, grouped
+
+
+def sentence_chunk_word_timings(
+    text: str,
+    sentence_groups: list[tuple[str, int]],
+    chunk_durations: list[float],
+    pronunciations: dict[str, str] | None = None,
+    *,
+    total_duration: float | None = None,
+) -> list[WordTiming]:
+    """Build ``WordTiming``s locked to exact measured sentence-chunk audio durations."""
+    words = text.split()
+    tot_dur = float(total_duration) if total_duration is not None else sum(chunk_durations)
+    if not words or tot_dur <= 0:
+        return []
+    if not sentence_groups or sum(cnt for _, cnt in sentence_groups) != len(chunk_durations):
+        return weighted_word_timings(text, tot_dur, pronunciations)
+
+    out: list[WordTiming] = []
+    c_idx = 0
+    cursor = 0.0
+    for g_i, (raw_sent, cnt) in enumerate(sentence_groups):
+        sent_dur = sum(chunk_durations[c_idx : c_idx + cnt])
+        c_idx += cnt
+        if g_i == len(sentence_groups) - 1 and total_duration is not None:
+            sent_dur = max(0.0, float(total_duration) - cursor)
+        if sent_dur > 0:
+            out.extend(
+                weighted_word_timings(raw_sent, sent_dur, pronunciations, start_offset=cursor)
+            )
+        cursor += sent_dur
+
+    if [w.word for w in out] != words:
+        return weighted_word_timings(text, tot_dur, pronunciations)
+    return out
 
 
 def split_tts_sentences(text: str) -> list[str]:

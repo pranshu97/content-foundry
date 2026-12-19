@@ -218,9 +218,8 @@ abruptly-closed scripts, so treat them as seriously as being factually correct):
   personally built, led, or shipped a NAMED product or system, or moved a NAMED company's METRIC by a
   figure (NO 'I created SageMaker', NO 'I improved AWS Rekognition by 20%', NO 'I led the team behind
   X'). Anonymized or hypothetical = great; a fake named-and-numbered personal achievement = hard
-  REJECT. If a CREATOR CREDIBILITY background is given below, ALSO lean on it at the GENERAL level it
-  states ('as someone who has worked in big-tech AI') for authority, kept general — never inventing
-  named projects or figures it does not give.
+  REJECT. If a CREATOR CREDIBILITY section is given below, follow its exact timing (after 0:30),
+  single-role, and brevity rules — never inventing named projects or figures it does not give.
 
 ## PRODUCTION FIELDS (per scene)
 - B-ROLL SHOTS (ordered, one per beat): "b_roll_keywords" is an ORDERED list of 3-6 SHORT search

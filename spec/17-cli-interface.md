@@ -19,11 +19,8 @@ A `typer` app (`cli.py`, exposed as `content-foundry`). All commands are thin wr
 | `content-foundry status` | Show a run's state, attempts, verdict | `--run-id` |
 | `content-foundry list` | List recent runs (table) | `--limit`, `--state` |
 | `content-foundry report` | Pretty-print the latest `JudgeReport` | `--run-id` |
-| `content-foundry dashboard` | Launch the Streamlit dashboard | `--port` |
 | `content-foundry init-db` | Create tables | — |
 | `content-foundry config check` | Validate `.env`; print a **redacted** credential table (set ✓ / missing ✗) | `--profile` |
-| `content-foundry notify-test` | Send a sample of each `NOTIFY_EVENTS` alert to verify the bot | — |
-| `content-foundry schedule` | Start the APScheduler loop | `--cron` |
 
 ### 17.2 Resumability examples (the headline workflow)
 ```bash

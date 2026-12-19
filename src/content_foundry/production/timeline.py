@@ -29,30 +29,57 @@ class RenderSegment:
 
 
 def _shot_durations(shots, word_starts: list[float], start: float, end: float) -> list[float]:
-    """Seconds per shot, cut where the words each shot illustrates are ACTUALLY spoken.
+    """Seconds per shot, locked to each shot's planned beat duration or spoken word boundary.
 
-    Splitting the scene's span evenly looks right but is not: the span begins with the silence the
-    voiceover reserves for the opening beat / sound effect, so an even split hands part of that
-    silence to every shot and each image lands BEFORE the words it belongs to (measured at a full
-    1.0s early on the first shot of every scene, decaying to ~0.25s by the last). The image director
-    slices the narration by word count, so cutting on the matching word's real timestamp is what puts
-    the two back in step. Shot 0 keeps the reserved silence so a picture is up from the first frame.
+    Two regimes exist:
+      1. Beat-planned ``shots`` (from ``visual_router.build_planned_beats``) already carry unequal
+         ``duration_sec`` aligned to each beat's exact sentence/clause window (with shot 0 owning
+         the scene's leading SFX/lead-in silence). Re-slicing those equally by ``1/N`` word count
+         destroys sub-splits and unequal sentence beats by 5-8s. Instead, keep shot 0's leading
+         silence ``lead = word_starts[0] - start`` exact and scale the spoken portions to
+         ``(end - start) - lead`` (exact 1:1 when the voiceover is unchanged, and drift-free if the
+         scene was selectively re-voiced).
+      2. Uniform ``shots`` (legacy assets or uniform fixtures where all ``duration_sec`` are equal)
+         cut on ``word_starts[round(j * len(word_starts) / len(shots))]`` so shot 0 absorbs the
+         reserved silence and every cut lands on its spoken word.
 
-    Falls back to the even split when the voice has no usable word timings for this scene.
+    Falls back to proportional scaling when ``word_starts`` are absent or degenerate.
     """
     span = max(0.0, end - start)
-    weights = [max(getattr(s, "duration_sec", 0.0), 0.0) for s in shots]
-    total = sum(weights) or 1.0
-    even = [span * w / total for w in weights]
-    if len(word_starts) < len(shots) or not span:
-        return even
+    weights = [max(float(getattr(s, "duration_sec", 0.0) or 0.0), 0.0) for s in shots]
+    total = sum(weights)
+    proportional = (
+        [span * w / total for w in weights]
+        if total > 0.0
+        else [span / max(len(shots), 1)] * len(shots)
+    )
+    if not span or not shots:
+        return proportional
+
+    has_distinct_weights = total > 0.0 and len(weights) > 1 and (max(weights) - min(weights)) > 1e-3
+    if has_distinct_weights:
+        if word_starts:
+            lead = max(0.0, float(word_starts[0]) - start)
+            if 0.0 < lead < span - 0.05 * len(shots) and weights[0] > lead + 0.05:
+                speech_w = [weights[0] - lead, *weights[1:]]
+                speech_tot = sum(speech_w) or 1.0
+                speech_span = span - lead
+                durations = [lead + speech_span * speech_w[0] / speech_tot] + [
+                    speech_span * w / speech_tot for w in speech_w[1:]
+                ]
+                if all(d > 0.05 for d in durations):
+                    return durations
+        return proportional
+
+    if len(word_starts) < len(shots):
+        return proportional
     per = len(word_starts) / len(shots)
     # Each shot begins on its first word; the first begins at the scene edge, covering the silence.
     edges = [start] + [word_starts[round(j * per)] for j in range(1, len(shots))] + [end]
     durations = [max(0.0, edges[j + 1] - edges[j]) for j in range(len(shots))]
     # A pathological timing set (out of order, or all in one instant) must never produce a zero-length
     # or negative beat — that would drop a shot from the render entirely.
-    return durations if all(d > 0.05 for d in durations) else even
+    return durations if all(d > 0.05 for d in durations) else proportional
 
 
 def build_timeline(

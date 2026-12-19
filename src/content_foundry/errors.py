@@ -45,10 +45,6 @@ class SchemaValidationError(ContentFoundryError):
     """An artifact/JSON payload failed schema or schema-version validation."""
 
 
-class GroundingError(ContentFoundryError):
-    """An ungrounded claim could not be repaired."""
-
-
 class TTSError(ContentFoundryError):
     """Text-to-speech synthesis failed (missing voice model/binary, provider error, or bad audio)."""
 

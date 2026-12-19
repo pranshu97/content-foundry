@@ -27,10 +27,8 @@ flowchart TD
 - **Audio:** the single narration track (SFX-mixed if enabled) is muxed to H.264/AAC.
 
 ### 12.4 Render-backend abstraction
-`RenderBackend.render(timeline, assets, config) -> mp4_path`, selected by `RENDER_BACKEND`:
-- **`FfmpegBackend`** (default) — builds an `ffmpeg` filtergraph via `ffmpeg-python`; fast, faceless slideshow + B-roll + captions. Long filtergraphs are written to a sidecar `<output>.filtergraph.txt` and passed via `-filter_complex_script` (avoids the Windows ~8191-char command-line limit — otherwise `WinError 206`).
-- **`MoviePyBackend`** (optional) — easier transitions/effects, heavier runtime.
-- **`AvatarBackend`** (optional) — delegates to a talking-head provider (`AVATAR_PROVIDER`=heygen/did): sends narration + script, retrieves a rendered avatar video, then overlays captions/branding.
+`RenderBackend.render(timeline, assets, config) -> mp4_path`, selected by `RENDER_BACKEND="ffmpeg"`:
+- **`FfmpegBackend`** — builds an `ffmpeg` filtergraph via `ffmpeg-python` with automatic hardware-encoder detection (`h264_nvenc` → `h264_qsv` → `h264_amf` → `libx264` fallback), `loudnorm` EBU R128 mastering (`-14 LUFS`, `LRA=14`), `48 kHz` `192k` AAC, `zoompan` camera moves on stills, spatial B-roll reframe, and Like/Subscribe/avatar badge overlays. Long filtergraphs are written to a sidecar `<output>.filtergraph.txt` and passed via `-filter_complex_script` (avoids the Windows ~8191-char command-line limit — otherwise `WinError 206`).
 
 ### 12.5 `VideoAsset` schema (Pydantic)
 ```python
@@ -42,7 +40,7 @@ class VideoAsset(BaseModel):
     duration_sec: float
     resolution: str            # e.g. "1920x1080"
     fps: int
-    backend: str               # ffmpeg|moviepy|avatar
+    backend: str               # ffmpeg
     has_captions: bool
     has_avatar: bool           # true if an avatar overlay was composited
     file_size_bytes: int
@@ -58,8 +56,7 @@ class VideoAsset(BaseModel):
 |---------|----------|
 | `ffmpeg` not found | Fail fast with install instructions ([Ch. 23](23-deployment-instructions.md#23-deployment-instructions)) |
 | Asset duration mismatch | Pad/trim visual to scene bounds; warn |
-| Encode failure | Retry once at safer preset; then fail render |
-| Avatar provider timeout | Fall back to `FfmpegBackend` if `RENDER_FALLBACK=true` |
+| Hardware encoder failure | Automatic retry on CPU `libx264` before surfacing error |
 
 ---
 

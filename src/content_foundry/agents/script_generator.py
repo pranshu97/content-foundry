@@ -16,7 +16,14 @@ from ..providers.base import LLMProvider, extract_json
 from ..providers.tiering import TaskTier, select_model
 from ..safeguards.grounding import STAT_RE, ungrounded_scene_indices
 from ..templates import Template
-from .judge_checks import dedupe_scene_indices, ending_parts_present
+from .judge_checks import (
+    _stat_count,
+    custom_ending_requested,
+    dedupe_scene_indices,
+    ending_parts_present,
+    parse_creator_bio,
+    serious_tone_requested,
+)
 
 SCRIPT_JSON_SHAPE = """{
   "title_options": ["...", "..."],
@@ -75,7 +82,17 @@ def _script_to_prompt_json(script: Script) -> dict:
     }
 
 
-def _creator_context(bio: str, title_tag: str = "") -> str:
+def _indefinite_article(phrase: str) -> str:
+    w = (phrase or "").strip()
+    if not w:
+        return "a"
+    first = w.split()[0]
+    if first.isupper() and len(first) <= 4 and first[0] in "AEFHILMNORSX":
+        return "an"
+    return "an" if first[0].lower() in "aeiou" else "a"
+
+
+def _creator_context(bio: str, title_tag: str = "", *, is_short: bool = False) -> str:
     """Optional CREATOR CREDIBILITY clause from the user-configured ``creator_bio`` (narration
     authority) plus an optional short ``creator_title_tag`` (a credential some titles/thumbnails may
     carry). Empty when both are unset, so the shipped prompt files stay fully generic."""
@@ -88,37 +105,64 @@ def _creator_context(bio: str, title_tag: str = "") -> str:
         "moment):"
     ]
     if bio:
+        roles = parse_creator_bio(bio)
+        prior = next((r for r in roles if r.is_past and r.employer), None)
+        current = next((r for r in roles if not r.is_past and r.employer), None)
+
         parts.append(
-            "- NARRATION: DO lean on the presenter's real background once or twice for authority — it is "
-            "a genuine credibility signal that makes the advice land (this channel's edge is that the "
-            f"advice comes from someone with this background). Background: {bio}."
+            "- NARRATION: lean on the presenter's real background AT MOST ONCE in the script for "
+            "earned insider authority (or zero times on a Short / when it does not naturally sharpen "
+            f"a technical point). Background facts: {bio}."
         )
         parts.append(
-            "- NAME IT, DO NOT HINT AT IT: say the actual ROLE AND EMPLOYER from that background out "
-            "loud, in plain words ('as a Senior Data Platform Engineer at Contoso', 'back when I was "
-            "a Data Engineer at Northwind'). Vague gestures ('someone who has worked in big tech', "
-            "'years inside FAANG teams') WASTE the credential, because the viewer cannot tell whether "
-            "they are hearing an insider or a commentator — and that difference is the entire reason "
-            "this channel's advice is worth more than the same advice from anyone else. The employer "
-            "is written in the background above, so naming it is simply TRUE. Say it plainly once and "
-            "move straight on: never a brag, never a recital of the whole CV."
+            "- NAME IT, DO NOT HINT AT IT: when you use it, state ONE actual ROLE AND EMPLOYER from "
+            "that background in plain, concise words ('during my time at Northwind as a Data "
+            "Engineer,', 'when I was a Data Engineer at Northwind,'). Vague gestures ('someone who "
+            "has worked in big tech', 'years inside FAANG teams') WASTE the credential, because the "
+            "viewer cannot tell whether they are hearing an insider or a commentator. Say that ONE "
+            "role briefly once and move straight on: never a brag, never a recital of the whole CV."
         )
         parts.append(
-            "- THE BACKGROUND ABOVE IS FACTS, NOT A PHRASE TO QUOTE. It may list several roles "
-            "comma-joined with words like 'previously'. Do NOT paste that string into a sentence. "
-            "Reciting it in its written order — full title, then 'previously', then the second "
-            "employer — is the single most obvious tell that a machine wrote the line, because no "
-            "person has ever introduced themselves that way out loud. Take ONE role out of it and "
-            "say it the way you would to a colleague."
+            "- THE BACKGROUND ABOVE IS FACTS, NOT A PHRASE TO QUOTE: it may list several roles "
+            "comma-joined with words like 'previously'. NEVER mention both roles or both employers "
+            "in the script ('currently X at A and previously Y at B' is an automatic HARD REJECT). "
+            "Drop resume rank bloat ('Senior', 'Staff', 'Principal') so the spoken clause stays "
+            "short (~6-10 words), and spell out the core role in natural spoken words rather than "
+            "raw two-letter acronyms that TTS misreads."
         )
-        parts.append(
-            "- PICK THE ROLE THAT FITS THIS VIDEO: the background may hold more than one. Choose by "
-            "CONTEXT and use judgement, not a mechanical rule. When the video is about a company, "
-            "product, process or culture the presenter actually worked inside, lead with THAT role "
-            "even when it is the older one — on that topic it is the role that makes them an insider "
-            "rather than an observer. Otherwise lead with the most senior current role. Name ONE; add "
-            "a second only in passing and only when it genuinely strengthens the point."
-        )
+        if prior and current:
+            p_role = prior.core_role or prior.full_role or "Engineer"
+            c_role = current.core_role or current.full_role or "Engineer"
+            p_art = _indefinite_article(p_role)
+            c_art = _indefinite_article(c_role)
+            parts.append(
+                f"- PICK THE ROLE THAT FITS THIS VIDEO (ONE ONLY, PREFER {prior.employer.upper()} BY "
+                f"DEFAULT): choose EITHER {prior.employer} OR {current.employer}, NEVER both. Prefer "
+                f"{prior.employer} more often — use {prior.employer} whenever the video touches "
+                f"{prior.employer} AND as your default choice on general cloud, AI/ML, infrastructure, "
+                f"interview, or career topics, even when it is the older one. Switch to "
+                f"{current.employer} ONLY when the video's subject is specifically about "
+                f"{current.employer}. For {prior.employer}, ALWAYS use crisp, natural past-tense "
+                f"insider phrasing ('during my time at {prior.employer} as {p_art} {p_role},' or "
+                f"'when I was {p_art} {p_role} at {prior.employer},'); for {current.employer} when "
+                f"specifically relevant, keep it equally brief ('as {c_art} {c_role} at "
+                f"{current.employer},'). NEVER say awkward negative disclaimers like 'I am not at "
+                f"{prior.employer}', 'I no longer work at {prior.employer}', or 'I don't work at "
+                f"{prior.employer} anymore' — 'during my time at' / 'when I was at' already puts it "
+                "cleanly in the past tense."
+            )
+        else:
+            parts.append(
+                "- PICK THE ROLE THAT FITS THIS VIDEO (ONE ONLY, NEVER BOTH): when the background "
+                "lists both a current and a 'previously' role, NEVER cite both. Prefer the prior "
+                "('previously') role more often by default — both when the video touches that "
+                "company and on general industry/career topics, even when it is the older one — and "
+                "use the current role ONLY when the video is specifically about that current "
+                "employer. Use short, natural past-tense insider phrasing ('during my time at "
+                "Northwind as a Data Engineer,' or 'when I was a Data Engineer at Northwind,') and "
+                "NEVER say negative disclaimers like 'I am not at Northwind' or 'I no longer work "
+                "at Northwind'."
+            )
         parts.append(
             "- HARD LINE — the EMPLOYER is licensed, an ACHIEVEMENT is not. Do NOT fabricate a "
             "SPECIFIC, checkable achievement the background does not give: no claim you personally "
@@ -126,42 +170,37 @@ def _creator_context(bio: str, title_tag: str = "") -> str:
             "company's metric by a figure. From 'Data Platform Engineer at Northwind' you MAY say "
             "'when I was a Data Engineer at Northwind' — that is the credential itself — but NOT "
             "'when I rebuilt Northwind's recommendation pipeline' or 'I improved their fraud model "
-            "by 20%'. "
-            "Illustrative, hypothetical and anonymized stories ARE welcome ('I have watched candidates "
-            "freeze on exactly this'). A fake named-and-numbered personal achievement is an obvious "
-            "fake and a hard REJECT; the real credential plus anonymized stories is the goal."
+            "by 20%'. Illustrative, hypothetical and anonymized stories ARE welcome ('I have watched "
+            "candidates freeze on exactly this'). A fake named-and-numbered personal achievement is "
+            "a hard REJECT."
         )
+        timing_rule = (
+            "- TIMING — NEVER IN THE HOOK OR SCENE 0 (skip entirely if tight): on a Short, either "
+            "omit the credential completely or place a <=7-word past-tense clause in Scene 2+ only."
+            if is_short
+            else "- WHERE THE AUTHORITY LINE GOES — STRICTLY AFTER THE INITIAL 30 SECONDS (NEVER IN "
+            "THE HOOK OR SCENE 0): early-video biographies tank retention. Keep the hook and ALL of "
+            "Scene 0 (~first 30-45 seconds) 100% focused on the viewer's problem, cold-open hook, "
+            "and data stakes — ZERO personal credentials in Scene 0. Place your ONE short credential "
+            "clause later in the video (Scene 1 or later, after the initial 30 seconds), welded as "
+            "HOW YOU KNOW THIS, not WHO YOU ARE, inside ONE sentence at most. "
+            "GOOD (short insider clause in a later scene, from an UNRELATED video so you can see the "
+            "SHAPE without copying the words): 'During my time at Northwind as a Data Engineer, I "
+            "watched those exact ingestion queues back up every peak season.' "
+            "BAD (opening biography / CV recital that kills retention): 'Hi, I am a Senior Data "
+            "Platform Engineer at Contoso and previously at Northwind, and in today's video we are "
+            "going to talk about resumes.' "
+            "ALSO BAD: 'As someone who spent years as a Senior Engineer at Contoso...' or 'I am not "
+            "at Northwind anymore, but...'. "
+            "Do NOT reuse the good example's wording — write the one short clause THIS video's "
+            "mid-script mechanism actually earns."
+        )
+        parts.append(timing_rule)
         parts.append(
-            "- WHERE THE AUTHORITY LINE GOES (the ONE licensed exception to the no-runway rule): put "
-            "it in scene 0, in the sentence IMMEDIATELY AFTER the hook lands its payoff. Never before "
-            "the hook, never displacing it, ONE sentence at most. It must read as HOW YOU KNOW THIS, "
-            "not WHO YOU ARE: weld it onto the exact claim the video just made so it EARNS that claim "
-            "instead of pausing the video for a biography. "
-            "GOOD (authority that advances the argument, from an UNRELATED video so you can see the "
-            "SHAPE without copying the words): 'And I know that number is wrong, because I spent "
-            "years as a Data Engineer at Northwind watching those dashboards during peak.' "
-            "BAD (runway that kills the open): 'Hi, I am a Senior Data Platform Engineer at Contoso, "
-            "and in today's video we are going to talk about resumes.' "
-            "Do NOT reuse the good example's wording — it is a different video. Write the one "
-            "sentence THIS video's opening claim needs. "
-            "The good version RAISES the stakes and hands the viewer a fresh reason to keep "
-            "listening; the bad version releases the tension the hook just built and delays the first "
-            "real insight. "
-            "NEVER START THE SENTENCE WITH THE CREDENTIAL. 'As a <role> at <employer>, I can tell "
-            "you that...', 'Speaking as a <role>...', 'With my background as...' are all the SAME "
-            "failure: they put who you are in front of what you know, which demotes the claim to "
-            "something you are merely asserting. Lead with the CLAIM and hang the credential off it "
-            "as the REASON it is true, joined by an actual reason word — 'because', 'that is how I "
-            "know', 'I watched', 'I sat in'. "
-            "TEST IT — delete the credential clause and read what is left. If the sentence MEANS THE "
-            "SAME THING without it, the credential was decoration: either attach it to a claim only "
-            "an insider could make, or cut it. 'As a Scientist at <employer>, I can tell you that "
-            "production is about engineering' FAILS the test, because anyone can tell you that and "
-            "the credential changed nothing. 'I watched that queue back up every peak season' PASSES, "
-            "because the credential is carrying the evidence for something the viewer could not "
-            "otherwise check. When it cannot be said in ONE "
-            "sentence that also moves the argument forward, leave it out of the opening and let the "
-            "background surface later where it fits."
+            "- NEVER VISUALIZE CREDENTIALS AS A SLIDE OR CALLOUT: never put your job title, "
+            "employer bio, or career background into `on_screen_text`, `b_roll_keywords`, or "
+            "`editor_note`. Every visual field on that scene must depict the external technical "
+            "system or data point being discussed — NEVER a presenter bio card."
         )
     tag = (
         f'"{title_tag}"'
@@ -264,16 +303,19 @@ def _engagement_hygiene_context(settings) -> str:
     ]
     if not getattr(settings, "is_short", False):
         lines.append(
-            f"- PERIODIC RETENTION PULSES: roughly every ~{loop_sec} seconds of runtime, plant a "
-            "brief forward tension hook bridging into the next mechanism so mid-video momentum never "
-            "plateaus."
+            f"- FORWARD MOMENTUM: roughly every ~{loop_sec} seconds of runtime, plant a "
+            "brief forward tension question bridging into the next mechanism so mid-video momentum "
+            "never plateaus."
         )
         if cf_on:
             lines.append(
-                f"- COMMENT FRICTION BEAT (~{cf_pct}% mark): on ONE scene near {cf_pct}% through the "
+                f"- AUDIENCE DEBATE BEAT (~{cf_pct}% mark): on ONE scene near {cf_pct}% through the "
                 "script, state a sharp, falsifiable practitioner claim that experienced viewers "
                 'genuinely debate, set "is_comment_friction": true, and write a punchy <= 6-word '
-                "\"discussion_question\" (e.g. 'Fair bar or broken loop?') rendered on screen."
+                "\"discussion_question\" (e.g. 'Fair bar or broken loop?') rendered on screen. "
+                "STRICT NARRATION BAN: NEVER speak internal structural labels out loud in narration "
+                "('comment friction', 'open loop', 'retention hook', 'b-roll', 'call to action', "
+                "'script template')."
             )
     lines.append("</spoken_craft_and_engagement>")
     return "\n".join(lines)
@@ -304,7 +346,9 @@ class ScriptGenerator:
         affiliate_candidates: list | None = None,
         instructions: str = "",
         past_videos: list | None = None,
+        raw_instructions: str = "",
     ) -> Script:
+        guard_text = f"{instructions}\n{raw_instructions}".strip()
         system = self._build_prompt(
             brief,
             template,
@@ -316,6 +360,7 @@ class ScriptGenerator:
             affiliate_candidates,
             instructions,
             past_videos,
+            guard_text=guard_text,
         )
         text = self._complete(system)
         parsed = self._parse_json(system, text)
@@ -325,7 +370,7 @@ class ScriptGenerator:
         script = self._ensure_min_length(system, script, brief, run_id, template.id)
         script = self._ensure_spoken_hook(script)
         script = self._prepend_intro(script)
-        script = self._ensure_ending(script)
+        script = self._ensure_ending(script, instructions=guard_text)
         script = self._stamp_sources(script, brief)
         script = self._ensure_comment_friction(script)
         script = self._stamp_affiliate(script, affiliate_candidates)
@@ -345,6 +390,8 @@ class ScriptGenerator:
         affiliate_candidates: list | None = None,
         instructions: str = "",
         past_videos: list | None = None,
+        *,
+        guard_text: str = "",
     ) -> str:
         beats = "\n".join(f"{i + 1}) {b}" for i, b in enumerate(template.beats))
         facts = []
@@ -371,7 +418,9 @@ class ScriptGenerator:
             else ""
         )
         creator_context = _creator_context(
-            self._settings.creator_bio, self._settings.creator_title_tag
+            self._settings.creator_bio,
+            self._settings.creator_title_tag,
+            is_short=self._settings.is_short,
         )
         floor = int(self._settings.min_script_word_ratio * self._settings.effective_target_words)
         eff_words = self._settings.effective_target_words
@@ -424,7 +473,9 @@ class ScriptGenerator:
             research_context=self._research_context(research),
             script_schema=SCRIPT_JSON_SHAPE,
         )
-        if self._settings.script_wit_craft_enabled:
+        if self._settings.script_wit_craft_enabled and not serious_tone_requested(
+            guard_text or instructions
+        ):
             system += "\n\n" + load_prompt("script_wit_craft.system")
         hygiene = _engagement_hygiene_context(self._settings)
         if hygiene:
@@ -704,12 +755,11 @@ class ScriptGenerator:
         hits = sum(1 for w in tag_words if w in window)
         return hits >= max(2, int(0.7 * len(tag_words)))
 
-    def _ensure_ending(self, script: Script) -> Script:
+    def _ensure_ending(self, script: Script, *, instructions: str = "") -> Script:
         """HARD GUARANTEE (Ch. 8): the last scene must close with BOTH a like/subscribe nudge AND a
-        warm sign-off (the reviewer's ending floor). The prompt asks for it, but the model keeps
-        dropping it on revisions, so if either is missing we append it here — the same 'don't rely on
-        the model' pattern as source-stamping. A no-op when the model already closed properly."""
-        if not script.scenes:
+        warm sign-off (the reviewer's ending floor) — UNLESS the creator's ``--instructions``
+        explicitly forbade generic like-and-subscribe filler."""
+        if not script.scenes or custom_ending_requested(instructions):
             return script
         has_cta, has_signoff = ending_parts_present(script)
         if has_cta and has_signoff:
@@ -739,8 +789,19 @@ class ScriptGenerator:
             if lbl and not is_low_tier_source(u or lbl, self._settings):
                 verified_pool[lbl.lower()] = lbl
 
-        for scene in script.scenes:
-            ref = scene.fact_ref
+        for s_idx, scene in enumerate(script.scenes):
+            is_closing_cta = (
+                s_idx == len(script.scenes) - 1
+                and _stat_count(scene.narration or "") == 0
+                and bool(
+                    re.search(
+                        r"\b(?:subscribe|drop a like|thank you for watching|thanks for watching|see you in the next)\b",
+                        scene.narration or "",
+                        re.I,
+                    )
+                )
+            )
+            ref = None if is_closing_cta else scene.fact_ref
             verified_label = ""
             if ref is not None and 0 <= ref < len(brief.key_facts):
                 cit = brief.key_facts[ref].citation
@@ -762,13 +823,17 @@ class ScriptGenerator:
                             )
                 scene.visual_source = verified_label or None
             else:
-                # Analytical or unreferenced scene: keep visual_source ONLY if it matches a verified
-                # source in the brief; strip any LLM-invented report/matrix name.
-                cur_vs = (scene.visual_source or "").strip()
-                matched = verified_pool.get(cur_vs.lower(), "") if cur_vs else ""
-                scene.visual_source = matched or None
+                if is_closing_cta:
+                    scene.visual_source = None
+                    scene.source_url = None
+                else:
+                    # Analytical or unreferenced scene: keep visual_source ONLY if it matches a verified
+                    # source in the brief; strip any LLM-invented report/matrix name.
+                    cur_vs = (scene.visual_source or "").strip()
+                    matched = verified_pool.get(cur_vs.lower(), "") if cur_vs else ""
+                    scene.visual_source = matched or None
 
-            if not STAT_RE.search(scene.narration):
+            if _stat_count(scene.narration) == 0:
                 continue
             if not verified_label:
                 continue  # creator-supplied or sourceless point — never invent a source stamp
@@ -797,7 +862,19 @@ class ScriptGenerator:
         target_pos = max(1, min(n - 2, round((n - 1) * ratio)))
 
         marked = [i for i, s in enumerate(scenes) if s.is_comment_friction]
-        chosen_pos = target_pos if not marked else min(marked, key=lambda i: abs(i - target_pos))
+        if marked:
+            chosen_pos = min(marked, key=lambda i: abs(i - target_pos))
+        else:
+            question_scenes = [
+                i
+                for i in range(1, n - 1)
+                if "?" in (scenes[i].narration or "") or "?" in (scenes[i].on_screen_text or "")
+            ]
+            chosen_pos = (
+                min(question_scenes, key=lambda i: abs(i - target_pos))
+                if question_scenes
+                else target_pos
+            )
 
         for i, sc in enumerate(scenes):
             if i != chosen_pos:
@@ -1142,13 +1219,44 @@ def _offload_spoken_citation(narration: str, visual_source: str | None) -> tuple
     return updated, final_src
 
 
+_SPOKEN_META_TRANSITION_RE = re.compile(
+    r"\b(?:leads?\s+(?:us\s+)?(?:straight\s+)?to|brings?\s+us\s+(?:straight\s+)?to|takes?\s+us\s+to|"
+    r"triggers?|opens?)\s+(?:our|the|this|a)\s+"
+    r"(?:comment\s+friction(?:\s+beat)?|friction\s+beat|open[- ]loop|micro[- ]loop|"
+    r"retention\s+(?:hook|pulse|beat)|pattern\s+interrupt|curiosity\s+gap|call[- ]to[- ]action|cta\s+beat)"
+    r"(?=\s+(?:because|since|as|where|when)\b)",
+    re.IGNORECASE,
+)
+_SPOKEN_META_INLINE_RE = re.compile(
+    r"\b(?:in\s+|for\s+|at\s+|during\s+)?(?:our|the|this|a)?\s*"
+    r"(?:comment\s+friction(?:\s+beat)?|friction\s+beat|open[- ]loop|micro[- ]loop|"
+    r"retention\s+(?:hook|pulse|beat|trick)|pattern\s+interrupt|curiosity\s+gap|"
+    r"b[- ]roll(?:\s+keywords?)?|call[- ]to[- ]action|cta\s+beat|"
+    r"on[- ]screen\s+(?:text|caption|graphic)|(?:visual|scene|audio|sfx)\s+cue|"
+    r"(?:video|script|structural|narrative|scene)\s+template|template\s+beat)\b[,:\s]*",
+    re.IGNORECASE,
+)
+
+
+def scrub_prompt_meta_language(text: str) -> str:
+    """Strip internal prompt/pipeline meta-terminology leaked into spoken narration."""
+    if not text:
+        return text
+    out = _SPOKEN_META_TRANSITION_RE.sub("matters", text)
+    out = _SPOKEN_META_INLINE_RE.sub(" ", out)
+    out = re.sub(r"\s+([.,!?;:])", r"\1", out)
+    out = re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), out)
+    return re.sub(r"\s{2,}", " ", out).strip()
+
+
 def _clean_narration(text: str) -> str:
-    """Make narration safe to speak: strip leaked structured-field annotations, neutralize any
-    first-person company voice, and remove em dashes (the prompt forbids these; this guarantees it)."""
+    """Make narration safe to speak: strip leaked structured-field annotations, prompt meta-language,
+    neutralize first-person company voice, and remove em dashes."""
     if not text:
         return text
     cleaned = _META_BRACKET_RE.sub("", text)
     cleaned = _META_BARE_RE.sub("", cleaned)
+    cleaned = scrub_prompt_meta_language(cleaned)
     cleaned = _LABEL_LEADIN_RE.sub(lambda m: m.group(1).upper(), cleaned)
     cleaned = _neutralize_company_voice(cleaned)
     cleaned = _replace_em_dashes(cleaned)

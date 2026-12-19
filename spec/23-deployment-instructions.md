@@ -34,9 +34,8 @@ CMD ["run"]
 - OAuth must be completed once interactively (run the consent flow locally, then mount the resulting `youtube_token.json`).
 
 ### 23.4 Scheduled / unattended operation
-- **systemd:** a `career-scheduler.service` running `content-foundry schedule`, with `Restart=on-failure`.
-- **Container:** run the scheduler image with `--restart unless-stopped`, or trigger `content-foundry run` from a managed cron (Cloud Scheduler / GitHub Actions on a schedule).
-- Keep `PUBLISH_MODE=draft` in unattended mode so uploads stay Private until the operator approves in the dashboard.
+- **systemd timer / cron:** trigger `content-foundry run --publish` on a schedule (e.g. `0 9 * * 1`), or from a managed scheduler (Cloud Scheduler / GitHub Actions).
+- Keep `PUBLISH_MODE=draft` in unattended mode so uploads stay Private until the operator approves in YouTube Studio.
 
 ### 23.5 Secrets & safety
 - `.env`, `secrets/`, `data/`, `output/` are gitignored. Never bake secrets into the image.
@@ -44,15 +43,15 @@ CMD ["run"]
 - Rotate keys periodically; the redacted `config_hash` makes config changes auditable without leaking secrets.
 
 ### 23.6 Cost & quota notes
-- **The only always-on LLM cost is Agent 2 (script generation).** Agent 1, template-fatigue, grounding, and compliance are deterministic; the Judge adds at most one small LLM call in `hybrid` mode (or zero in `deterministic`). Use `--profile cheap` (deterministic judge, no image gen) for iteration and `quality` for publishing.
+- **The only always-on LLM cost is Agent 2 (script generation).** Agent 1, template-fatigue, grounding, and compliance are deterministic; the Judge adds at most one small `LIGHT`-tier LLM call in `hybrid` mode (or zero in `deterministic`). Use `--profile cheap` (deterministic judge, no image gen) for iteration and `quality` for publishing.
 - YouTube Data API: an upload costs ~1600 quota units (default 10k/day ≈ a handful of uploads). Monitor quota; the publisher surfaces 403-quota errors clearly.
 
 ### 23.7 Go-live checklist
-- [ ] `ffmpeg` available; `content-foundry run --to-stage render` produces a valid mp4.
+- [ ] `ffmpeg` available and `playwright install chromium` completed; `content-foundry run --to-stage render` produces a valid mp4.
 - [ ] OAuth consent completed; `--dry-run` publish works.
 - [ ] Thresholds (`PASS_THRESHOLD`, `INSIGHT_MIN`, `GROUNDING_MIN`) tuned on a few sample runs.
 - [ ] Disclosure gate verified (cannot go public without `disclosure_set`).
-- [ ] Scheduler running with `PUBLISH_MODE=draft`.
+- [ ] Unattended cron configured with `PUBLISH_MODE=draft`.
 
 ---
 

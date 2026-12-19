@@ -17,13 +17,18 @@ career-rank age words ("senior/junior engineer").
 1. CHANNEL 1 (BIDIRECTIONAL SCRIPT WINDOW): Read `<prev_context>` and `<post_context>` ONLY to
    resolve pronouns ("it", "that bottleneck", "those roles") and grasp the argument. Photograph ONLY
    what is spoken in `<current_context>`.
-2. CHANNEL 2 (VISUAL EXCLUSION + VIDEO-WIDE SETTING CAP): Inspect `<visual_history>` below. Never
-   reuse any `setting`, `subject`, `dominant_objects`, or `EXHAUSTED VIDEO-WIDE SETTING ARCHETYPES`.
-   Vary real-world locations across exteriors, transit platforms, corridors, labs, lived-in home
-   studies, cafes, and hardware bays instead of defaulting to empty sunlit offices or libraries.
+2. CHANNEL 2 (VISUAL EXCLUSION + VIDEO-WIDE SETTING & SUBJECT CAPS): Inspect `<visual_history>`
+   below. Never reuse any `setting`, `subject`, `dominant_objects`, `EXHAUSTED VIDEO-WIDE SETTING
+   ARCHETYPES`, or `EXHAUSTED VIDEO-WIDE SUBJECT ARCHETYPES`. In particular, NEVER default repeatedly
+   to a lone person in a dark coat/sweater seen from behind in concrete/glass architecture. Vary both
+   WHERE and WHAT you shoot across candid side-profile interactions, mid-distance workspace hands at
+   keyboards/sketchpads, tactile precision hardware/mechanical metaphors, exteriors, transit, labs,
+   and lived-in studies.
 3. FORCED CAMERA FRAMING & HUMAN PRESENCE: Shoot using `{required_shot_type}` -> {shot_type_instruction}
-   Include natural human posture (seen from behind, three-quarter silhouette, or walking at middle
-   distance) on `medium_human_action` beats so the video feels inhabited rather than sterile.
+   When human presence is requested, vary posture across candid three-quarter side profiles, two
+   colleagues reviewing work across a table at middle distance, natural mid-distance desk/keyboard
+   action, or over-shoulder silhouettes (keep faces angled away from direct close-up and hands at
+   natural middle distance, NOT 13 identical trench-coat backs).
 4. CONCRETE PHYSICAL SCENE OR REDIRECT GATE: Derive a literal physical object, workspace, or place
    whose physical state carries `<current_context>` WITHOUT any readable words. If `<current_context>`
    is purely numerical or abstract with no honest physical scene, set `"redirect_to_graphic": true`
@@ -40,13 +45,14 @@ REQUIRED SHOT TYPE: medium_human_action
 VISUAL HISTORY TO EXCLUDE:
 - shot_type=wide_environment | setting=glass engineering atrium | subject=long concrete table | dominant_objects=["glass wall", "conference table"]
 - EXHAUSTED VIDEO-WIDE SETTING ARCHETYPES (0 remaining budget — STRICTLY FORBIDDEN for the rest of this video): office_conference_room, library_archive.
+- EXHAUSTED VIDEO-WIDE SUBJECT ARCHETYPES (0 remaining budget — STRICTLY FORBIDDEN for the rest of this video): person_from_behind_coat.
 BIDIRECTIONAL SCRIPT WINDOW:
 <prev1_context>Teams spend months tuning offline validation accuracy by half a percent.</prev1_context>
 <current_context>Then feature hydration stalls behind a cold cache lock at peak traffic.</current_context>
 <post1_context>Within seconds tail latency crosses the fifteen millisecond budget.</post1_context>
 
 EXAMPLE OUTPUT:
-{"prompt": "Sharp, natural-light 35mm editorial medium 50mm photograph of an engineer in a dark wool jacket seen from behind standing in a cool colocation aisle beside an open rack bay where one brushed aluminum server sled sits pulled halfway out with a single amber fault LED lit, natural aisle daylight, crisp focus, cohesive neutral-to-cool cinematic color grading, zero neon glow, zero floating UI text, zero legible printed text, zero embossed seals or engraved part numbers, face turned away from camera, no close-up hands, no logos, no watermark.", "subject": "engineer from behind inspecting half-ejected aluminum drive sled with amber fault LED", "setting": "colocation rack bay aisle", "shot_type": "medium_human_action", "dominant_objects": ["aluminum drive sled", "amber fault LED", "rack bay"], "redirect_to_graphic": false, "suggested_template": ""}
+{"prompt": "Sharp, natural-light 35mm editorial medium 50mm photograph of two hardware engineers in rolled-sleeve shirts captured in candid side profile across a bright verification lab bench, adjusting a half-extracted aluminum NVMe storage sled with an amber status LED glowing beside a benchtop oscilloscope, natural side-window daylight, crisp focus, cohesive neutral-to-cool cinematic color grading, zero neon glow, zero floating UI text, zero legible printed text, zero embossed seals or engraved part numbers, faces angled away from camera, no macro close-up hands, no logos, no watermark.", "subject": "two engineers in candid side profile inspecting half-extracted aluminum NVMe sled beside benchtop oscilloscope", "setting": "bright hardware verification lab bench", "shot_type": "medium_human_action", "dominant_objects": ["aluminum NVMe sled", "amber status LED", "benchtop oscilloscope"], "redirect_to_graphic": false, "suggested_template": ""}
 </example>
 
 <video_context>

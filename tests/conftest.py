@@ -27,21 +27,14 @@ _BASE_ENV = {
     "OPENAI_API_KEY": "test-openai",
     "PRIMARY_PROVIDER": "anthropic",
     "FALLBACK_PROVIDER": "openai",
-    "ADZUNA_APP_ID": "test-id",
-    "ADZUNA_APP_KEY": "test-key",
-    "NEWSAPI_KEY": "test-news",
-    "ENABLED_SOURCES": "adzuna,layoffs,news",
-    "LAYOFFS_FEED_URL": "https://example.com/layoffs.rss",
+    "ENABLED_SOURCES": "search",
     "TTS_PROVIDER": "elevenlabs",
     "ELEVENLABS_API_KEY": "test-eleven",
     "IMAGE_PROVIDER": "none",
-    "IMAGE_FALLBACK_PROVIDER": "none",
     "PEXELS_API_KEY": "",
     "RENDER_BACKEND": "ffmpeg",
     "PUBLISH_MODE": "draft",
     "YOUTUBE_PRIVACY_STATUS": "private",
-    "NOTIFY_ENABLED": "true",
-    "NOTIFIER": "none",
     "JUDGE_MODE": "hybrid",
     "MAX_REVISIONS": "3",
     "MIN_FACTS": "3",
@@ -75,9 +68,6 @@ _BASE_ENV = {
     "INTRO_ENABLED": "false",
     # Long-form by default so existing tests exercise the unchanged 16:9 pipeline; Shorts tested on their own.
     "CONTENT_FORMAT": "long",
-    # Off so the thumbnail avatar composite (and its optional rembg background-removal) never runs in
-    # the hermetic suite — rembg would download a model + do slow inference on the operator's avatar.
-    "THUMBNAIL_USE_AVATAR": "false",
     # 0 so the publisher's post-upload thumbnail buffer never sleeps in the suite.
     "PUBLISH_THUMBNAIL_DELAY_SEC": "0",
     # Off so the publisher doesn't scan run history for a "watch next" comment; enabled per-test.

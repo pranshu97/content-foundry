@@ -3,33 +3,20 @@ openai>=1.50
 pydantic>=2.7
 pydantic-settings>=2.3
 httpx>=0.27
-beautifulsoup4>=4.12
-lxml>=5.2
 ddgs>=6.0              # free web search data source (DuckDuckGo, no key)
 SQLAlchemy>=2.0
 typer>=0.12
-APScheduler>=3.10
-streamlit>=1.37
 tenacity>=8.5
 structlog>=24.1
 rich>=13.7
-python-dateutil>=2.9
 python-ulid>=2.7
 # media / production
 elevenlabs>=1.5
-pydub>=0.25            # overlay SFX onto narration + decode/concat the per-scene voiceover
+pydub>=0.25            # overlay SFX / ambient bed onto narration + decode/concat per-scene voiceover
 edge-tts>=6.1          # free online neural TTS (no API key)
-piper-tts>=1.2         # free fully-offline neural TTS (needs a downloaded .onnx voice)
-stability-sdk>=0.8
 Pillow>=10.4
 ffmpeg-python>=0.2
-moviepy>=1.0.3
 num2words>=0.5         # expand numbers to words for TTS ("202,000" -> "two hundred two thousand")
-# Draws the shots a camera cannot take (levelling matrix, comp bands, pipeline) instead of asking an
-# image model to fake one. Capped BELOW 3.10 deliberately: 3.8/3.9 are built against numpy 1.x, which
-# the Chatterbox pin below requires. graphviz was evaluated and rejected — the conda-forge Windows
-# build has no working textlayout plugin, so every label overflowed its node.
-matplotlib>=3.8,<3.10
 playwright>=1.45       # headless Chromium renderer for animated 1080p motion-graphics templates (run `playwright install chromium`)
 
 # ---------- local ML: free voice clone (Chatterbox) ----------
@@ -46,7 +33,6 @@ transformers==4.44.2
 numpy<2.0.0
 safetensors==0.5.3
 accelerate>=0.28
-rembg>=2.0              # avatar background cutout for the composited-thumbnail fallback
 
 # publishing
 google-api-python-client>=2.140

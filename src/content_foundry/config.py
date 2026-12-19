@@ -22,14 +22,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .errors import ConfigError
 
-VALID_SOURCES = {"adzuna", "layoffs", "news", "bls", "search"}
-VALID_EVENTS = {
-    "run_complete",
-    "need_validation",
-    "video_uploaded",
-    "low_credits",
-    "run_failed",
-}
+VALID_SOURCES = {"search"}
 MOTION_TEMPLATE_IDS = (
     "big_stat_card",
     "evidence_card",
@@ -44,7 +37,7 @@ _SECRET_SUFFIXES = ("_key", "_token", "_secret", "_password")
 # Suggested presets selectable via ``--profile`` (Ch. 6.5).
 PROFILES: dict[str, dict[str, object]] = {
     "cheap": {"judge_mode": "deterministic", "image_provider": "none", "max_revisions": 1},
-    "quality": {"judge_mode": "hybrid", "image_provider": "openai", "max_revisions": 3},
+    "quality": {"judge_mode": "hybrid", "image_provider": "google", "max_revisions": 3},
 }
 
 
@@ -94,16 +87,11 @@ class Settings(BaseSettings):
     google_thinking: bool = True
 
     # ---------- Data Sources ----------
-    adzuna_app_id: str = ""
-    adzuna_app_key: str = ""
-    newsapi_key: str = ""
     enabled_sources: str = "search"
-    layoffs_feed_url: str = ""
     signal_cache_ttl_min: int = 720
-    # Web search is the DEFAULT source — domain-agnostic, it queries the run's topic directly so any
-    # niche works out of the box. Free via DuckDuckGo (no key); set SEARCH_PROVIDER=tavily|brave + its
-    # key for a real index. The job/layoff/news feeds are career-specific opt-ins (add them to
-    # ENABLED_SOURCES only for job-market videos).
+    # Web search is the domain-agnostic source: it queries the run's topic directly so any niche
+    # works out of the box. Free via DuckDuckGo (no key); set SEARCH_PROVIDER=tavily|brave + its key
+    # for a real search index and automatic rate-limit fallback.
     search_provider: Literal["duckduckgo", "tavily", "brave"] = "duckduckgo"
     tavily_api_key: str = ""
     brave_api_key: str = ""
@@ -192,20 +180,11 @@ class Settings(BaseSettings):
     require_script_approval: bool = False
 
     # ---------- Voiceover (TTS) ----------
-    tts_provider: Literal["elevenlabs", "openai", "edge", "piper", "chatterbox", "indextts"] = (
-        "elevenlabs"
-    )
+    tts_provider: Literal["elevenlabs", "edge", "chatterbox", "indextts"] = "elevenlabs"
     elevenlabs_api_key: str = ""
     tts_voice_id: str = "Rachel"
-    # Alternate the narrator by run-id parity: male voice for ODD run ids, female for EVEN. Leave
-    # both blank to always use tts_voice_id. Values are your TTS provider's own voice names.
-    tts_voice_male: str = ""
-    tts_voice_female: str = ""
     tts_model: str = "eleven_multilingual_v2"
     tts_format: str = "mp3_44100_128"
-    # Free voices: edge = Microsoft neural (online, no key); piper = fully offline (needs a .onnx model).
-    piper_model_path: str = ""
-    piper_executable: str = "piper"
     # Free zero-shot VOICE CLONING (chatterbox, MIT => safe for a monetized channel): point at a short
     # (~15-30s) clean WAV of YOUR voice; cloned locally (GPU recommended). pip install chatterbox-tts.
     tts_reference_clip: str = ""
@@ -287,20 +266,15 @@ class Settings(BaseSettings):
     sfx_gap_sec: float = Field(1.0, ge=0.0, le=5.0)
 
     # ---------- Visuals ----------
-    image_provider: Literal["openai", "stability", "google", "pollinations", "none"] = "openai"
-    # Optional fallback image provider, used only when the primary fails (paid-plan, quota, outage).
-    # e.g. IMAGE_PROVIDER=google + IMAGE_FALLBACK_PROVIDER=pollinations = Imagen with a FREE safety net.
-    image_fallback_provider: Literal["openai", "stability", "google", "pollinations", "none"] = (
-        "none"
-    )
+    image_provider: Literal["google", "none"] = "none"
     # Google image model when IMAGE_PROVIDER=google. Nano Banana
     # (gemini-2.5-flash-image) is the durable default; imagen-4.0-ultra-generate-001 (and -std/-fast)
-    # also work but Imagen is deprecated (shuts down 2026-08-17).
+    # also work.
     google_image_model: str = "gemini-2.5-flash-image"
     # GOOGLE_IMAGE_MODELS: comma-separated, BEST-FIRST image models tried IN ORDER, exactly like
     # GOOGLE_MODELS does for text. On ANY error (quota/429, bad id/404, 5xx) the chain moves to the
-    # next one, so the best model is always attempted first and a quota wall degrades to the next best
-    # instead of dropping straight to the free fallback provider. Blank = just GOOGLE_IMAGE_MODEL.
+    # next one, so the best model is always attempted first and a quota wall degrades to the next best.
+    # Blank = just GOOGLE_IMAGE_MODEL.
     google_image_models: str = ""
     # Key used for IMAGE GENERATION ONLY. Image models need a BILLED Google project while the text
     # models can stay on the free tier, so this is deliberately separate from GOOGLE_API_KEY: the LLM
@@ -309,19 +283,15 @@ class Settings(BaseSettings):
     google_image_api_key: str = ""
     # Which key image generation actually uses. True = the paid project (GOOGLE_IMAGE_API_KEY) when it
     # is set; False = force the free/shared GOOGLE_API_KEY, so you can iterate on prompts without
-    # spending. Override per run with `visuals --free-images` / `--paid-images`.
+    # spending. Override per run with `visuals --free-images`.
     google_image_use_paid_key: bool = True
     # Re-generating a scene's images costs an API call each and throws away anything replaced by
     # hand. The standalone `visuals` command therefore REUSES the images already on disk (pass
     # `visuals --force-images` to redo them). The default here stays true because a full pipeline run
     # rewrites the script, and images made for the previous wording would be stale.
     visuals_redo_images: bool = True
-    stability_api_key: str = ""
     pexels_api_key: str = ""
     pixabay_api_key: str = ""  # optional 2nd free B-roll source (more variety across videos)
-    coverr_api_key: str = (
-        ""  # optional 3rd free B-roll source (coverr.co; request a key + attribution)
-    )
     # How many candidate clips to pull per B-roll query so each scene can get many distinct clips
     # (every clip is used at most once, so a bigger pool = shorter, more varied beats — no stretching
     # one clip). Pexels allows up to 80 per page.
@@ -331,7 +301,7 @@ class Settings(BaseSettings):
     # diverse across the video (no repeated shots). Uses the configured LLM (e.g. Gemini); best-effort,
     # falls back to the generator's keywords on any failure.
     broll_director_enabled: bool = True
-    broll_director_max_queries: int = Field(8, ge=1, le=12)
+    broll_director_max_queries: int = Field(6, ge=1, le=12)
     # GAP-FILL IMAGES (Agent 5.7): when a shot gets NO relevant stock B-roll, GENERATE a bespoke image
     # for it instead of borrowing an off-topic clip. An LLM art-director writes a vivid, witty, richly
     # descriptive prompt from the shot's beat + the scene's narration; best-effort, falling back to the
@@ -400,7 +370,7 @@ class Settings(BaseSettings):
     )
 
     # ---------- Render ----------
-    render_backend: Literal["ffmpeg", "moviepy", "avatar"] = "ffmpeg"
+    render_backend: Literal["ffmpeg"] = "ffmpeg"
     ffmpeg_path: str = ""  # optional explicit path to ffmpeg(.exe); auto-discovered when blank
     # Video encoder. "auto" uses your GPU's hardware H.264 encoder when ffmpeg exposes one (NVIDIA
     # h264_nvenc, then Intel h264_qsv, then AMD h264_amf) — far faster than the CPU libx264 — and
@@ -412,21 +382,18 @@ class Settings(BaseSettings):
     # raw TTS lands near -31 dBFS, which is why narration can be hard to hear at full volume.
     # Normalising the final mix (voice + SFX) to the platform target fixes that. 0 disables it.
     audio_loudness_lufs: float = Field(-14.0, ge=-40.0, le=0.0)
-    avatar_provider: Literal["none", "heygen", "did"] = "none"
-    heygen_api_key: str = ""
     video_resolution: str = "1920x1080"
     video_fps: int = 30
     # Play the whole output faster/slower (1.5 = 1.5x). Audio pitch is preserved; captions stay in sync.
     video_speed: float = Field(1.0, ge=0.25, le=4.0)
     # Burn narration subtitles into the video. OFF by default: YouTube auto-generates closed captions
     # (synced to the real audio, free, auto-translated), and a burned track only stays in sync when the
-    # TTS reports real word timings (ElevenLabs/Edge) — Chatterbox/Piper/OpenAI even-split and drift.
+    # TTS reports real word timings (ElevenLabs/Edge) — Chatterbox/IndexTTS-2 even-split and drift.
     # Enable only with a timing-capable voice. Source citations are a separate track, always burned.
     captions_enabled: bool = False
     # On-screen source citation (top strip): seconds it stays up from the moment the stat is spoken
     # before it disappears — a brief glance, not a permanent watermark.
     citation_seconds: float = Field(7.0, ge=3.0, le=15.0)
-    render_fallback: bool = True
     # Cross-blend consecutive scenes instead of hard cuts (ffmpeg xfade). "none" = hard cut.
     # "fade" is a smooth crossfade; "fadewhite" flashes through white for a lighter feel.
     scene_transition: Literal[
@@ -492,10 +459,6 @@ class Settings(BaseSettings):
     # adds no distinguishing signal, and the opening of the description is what search reads and
     # excerpts, so the topic sentence gets that space instead.
     creator_credential_line: str = ""
-    # Draw genuinely diagrammatic shots (a levelling matrix, a comp band, a pipeline) with a real
-    # renderer instead of asking an image model to fake one photographically. Free, exact text, and
-    # it skips a paid image call. The director opts in per shot, so this only gates the rendering.
-    diagrams_enabled: bool = True
     # Let the writer plant ONE optional "open loop" (a genuine 'stick around, I'll reveal X by the end'
     # promise) in LONG-FORM videos to lift average view duration — conditional (the model only uses it
     # when it fits naturally) and enforced (a Judge gate rejects a teased payoff that isn't delivered,
@@ -507,7 +470,7 @@ class Settings(BaseSettings):
     # Master feature flags — flip any subsystem off without touching code.
     # ENABLE_PROGRAMMATIC_GRAPHICS: render animated 1080p HTML/CSS/SVG motion graphics (Playwright ->
     # FFmpeg) for hook beats, concrete numbers/citations/comparisons/code/architectures, and periodic
-    # mid-video visual anchors. Off => fall back to static matplotlib diagrams + B-roll + AI stills.
+    # mid-video visual anchors. Off => fall back to B-roll + AI stills.
     enable_programmatic_graphics: bool = True
     # ENABLE_STORYBOARD_CRITIC: run deterministic + targeted LLM checks on the planned storyboard
     # BEFORE spending paid image-generation calls, selectively repairing only failing shots.
@@ -531,21 +494,25 @@ class Settings(BaseSettings):
     # 0:00-SILENT_PREVIEW_WINDOW_SEC: YouTube's muted inline feed preview ("second thumbnail"). Must
     # open immediately on a high-contrast hook graphic readable on mute — zero fluff, zero panning AI.
     silent_preview_window_sec: float = Field(8.0, ge=0.0, le=30.0)
-    # 0:00-OPENING_PEAK_WINDOW_SEC: peak retention hook zone with brisk 3-5s visual beats.
+    # 0:00-OPENING_PEAK_WINDOW_SEC: peak retention hook zone with readable 5-8s visual beats.
     opening_peak_window_sec: float = Field(30.0, ge=0.0, le=120.0)
     # Ban slow Ken Burns AI stills and generic stock footage inside OPENING_PEAK_WINDOW_SEC.
     ban_ken_burns_in_opening: bool = True
     ban_generic_broll_in_opening: bool = True
     # Target beat duration window (seconds) inside 0:00-OPENING_PEAK_WINDOW_SEC.
-    opening_beat_min_sec: float = Field(3.0, ge=1.0, le=15.0)
-    opening_beat_max_sec: float = Field(5.0, ge=1.0, le=20.0)
+    opening_beat_min_sec: float = Field(5.0, ge=1.0, le=15.0)
+    opening_beat_max_sec: float = Field(8.0, ge=1.0, le=20.0)
     # Periodic anchor cadence after 0:30: guarantees at least one programmatic graphic every 45-60s
     # across the entire runtime so visual craft never drops off a cliff at 0:31.
     programmatic_anchor_min_sec: float = Field(45.0, ge=10.0, le=180.0)
     programmatic_anchor_max_sec: float = Field(60.0, ge=10.0, le=240.0)
-    # Hard ceiling (viewer-clock seconds) on any single programmatic template clip hold so no card
-    # sits frozen across multiple spoken beats.
-    max_template_duration_sec: float = Field(8.0, ge=2.0, le=30.0)
+    # Floor and ceiling (viewer-clock seconds) on programmatic template & beat holds after 0:30 so
+    # cards stay up long enough to read comfortably (2.2s entrance + reading hold) without freezing.
+    min_template_duration_sec: float = Field(6.0, ge=1.5, le=20.0)
+    max_template_duration_sec: float = Field(12.5, ge=2.0, le=30.0)
+    # Maximum consecutive programmatic_graphic cards allowed back-to-back after 0:30 when AI stills
+    # or stock B-roll are available, ensuring visual breathing room between dense cards.
+    max_consecutive_graphics: int = Field(2, ge=1, le=10)
 
     # Per-template controls for all 7 dark-mode motion-graphics templates:
     # - *_ENABLED=false disables that template completely (router picks the next-best enabled one).
@@ -657,12 +624,6 @@ class Settings(BaseSettings):
     )
     avatar_scale: float = Field(0.18, gt=0, le=1)
     avatar_margin: int = Field(24, ge=0)
-    # Composite the avatar image (your face) into the THUMBNAIL as the human element instead of an
-    # AI-generated face — a consistent real face lifts click-through. Skipped when the file is absent.
-    thumbnail_use_avatar: bool = True
-    thumbnail_avatar_scale: float = Field(
-        0.9, ge=0.15, le=1.0
-    )  # face height as a fraction of the thumb (big = main-region reaction, flush right)
 
     # ---------- Publishing (YouTube) ----------
     youtube_client_secrets_file: str = "secrets/client_secrets.json"
@@ -765,16 +726,8 @@ class Settings(BaseSettings):
     idea_mining_outlier_multiple: float = Field(3.0, ge=1.5, le=25.0)  # views >= N x channel median
     idea_mining_max_ideas: int = Field(5, ge=1, le=15)
 
-    # ---------- Notifications ----------
-    notify_enabled: bool = True
-    notifier: Literal["telegram", "none"] = "telegram"
-    telegram_bot_token: str = ""
-    telegram_chat_id: str = ""
-    notify_events: str = "run_complete,need_validation,video_uploaded,low_credits,run_failed"
-
     # ---------- Credit / Budget ----------
     monthly_budget_usd: float = 20.0
-    low_credit_threshold_pct: float = 80.0
     # Hard cap: abort a run once estimated month-to-date spend reaches the budget (cost safety).
     enforce_budget_cap: bool = True
 
@@ -786,9 +739,7 @@ class Settings(BaseSettings):
     # There is deliberately NO `require_grounding` / `require_disclosure` toggle here. Both
     # protections are enforced, but by settings that actually do something: grounding by the
     # Judge's hard `grounding_min` floor, disclosure by `require_manual_disclosure_before_public`
-    # + safeguards/disclosure.resolve_publish_outcome. The old booleans were read NOWHERE in src/,
-    # so setting either to false silently changed nothing -- a switch that does not switch is worse
-    # than no switch, because it invites you to trust a change you never made.
+    # + safeguards/disclosure.resolve_publish_outcome.
 
     # ---------- Content strategy (future plans 3-5) ----------
     time_box_enabled: bool = True
@@ -806,10 +757,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_format: Literal["json", "console"] = "json"
     # Tee EVERY structured log line for a run to output/runs/<id>/run.log (JSON lines) so a run is
-    # fully debuggable after the fact — especially SILENT model fallbacks (image 429 -> Pollinations,
-    # face-swap/restore skips, etc.). Best-effort; never breaks a run. Set false to skip the file.
+    # fully debuggable after the fact. Best-effort; never breaks a run. Set false to skip the file.
     run_log_enabled: bool = True
-    schedule_cron: str = "0 9 * * MON"
 
     # ------------------------------------------------------------------ parsing
     @property
@@ -818,8 +767,7 @@ class Settings(BaseSettings):
         bad = [s for s in items if s not in VALID_SOURCES]
         if bad:
             raise ConfigError(
-                f"Unknown data source(s) in ENABLED_SOURCES: {bad}. "
-                f"Valid: {sorted(VALID_SOURCES)}"
+                f"Unknown data source(s) in ENABLED_SOURCES: {bad}. Valid: {sorted(VALID_SOURCES)}"
             )
         return items
 
@@ -832,14 +780,6 @@ class Settings(BaseSettings):
     def google_models_list(self) -> list[str]:
         """Best-first Gemini model ids for the fallback chain (comma-separated ``GOOGLE_MODELS``)."""
         return [m.strip() for m in self.google_models.split(",") if m.strip()]
-
-    @property
-    def notify_events_list(self) -> list[str]:
-        items = [e.strip() for e in self.notify_events.split(",") if e.strip()]
-        bad = [e for e in items if e not in VALID_EVENTS]
-        if bad:
-            raise ConfigError(f"Unknown NOTIFY_EVENTS: {bad}. Valid: {sorted(VALID_EVENTS)}")
-        return items
 
     @property
     def thumbnail_wh(self) -> tuple[int, int]:
@@ -1036,9 +976,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------- validation
     @model_validator(mode="after")
     def _validate_cross_fields(self) -> Settings:
-        sources = self.enabled_sources_list  # also validates names
-        if "adzuna" in sources and not (self.adzuna_app_id and self.adzuna_app_key):
-            raise ValueError("adzuna is enabled but ADZUNA_APP_ID/ADZUNA_APP_KEY are not set")
+        _ = self.enabled_sources_list  # validates names
 
         if (
             "local" in (self.primary_provider, self.fallback_provider)
@@ -1060,9 +998,6 @@ class Settings(BaseSettings):
         if self.tts_provider == "elevenlabs" and not self.elevenlabs_api_key:
             raise ValueError("TTS_PROVIDER=elevenlabs requires ELEVENLABS_API_KEY")
 
-        if self.tts_provider == "piper" and not self.piper_model_path:
-            raise ValueError("TTS_PROVIDER=piper requires PIPER_MODEL_PATH (path to a .onnx voice)")
-
         if self.tts_provider == "chatterbox" and not self.tts_reference_clip:
             raise ValueError(
                 "TTS_PROVIDER=chatterbox requires TTS_REFERENCE_CLIP (a short WAV of your voice)"
@@ -1080,19 +1015,10 @@ class Settings(BaseSettings):
                     "IndexTTS-2 needs numpy>=2 and cannot share this environment"
                 )
 
-        for _img in (self.image_provider, self.image_fallback_provider):
-            if _img == "stability" and not self.stability_api_key:
-                raise ValueError("IMAGE_PROVIDER=stability requires STABILITY_API_KEY")
-            if _img == "google" and not self.effective_google_image_api_key:
-                raise ValueError(
-                    "IMAGE_PROVIDER=google requires GOOGLE_IMAGE_API_KEY (or GOOGLE_API_KEY)"
-                )
-
-        if self.render_backend == "avatar":
-            if self.avatar_provider == "none":
-                raise ValueError("RENDER_BACKEND=avatar requires AVATAR_PROVIDER != none")
-            if self.avatar_provider == "heygen" and not self.heygen_api_key:
-                raise ValueError("AVATAR_PROVIDER=heygen requires HEYGEN_API_KEY")
+        if self.image_provider == "google" and not self.effective_google_image_api_key:
+            raise ValueError(
+                "IMAGE_PROVIDER=google requires GOOGLE_IMAGE_API_KEY (or GOOGLE_API_KEY)"
+            )
 
         if (
             self.publish_mode == "auto"
@@ -1102,16 +1028,6 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Refusing auto-public while REQUIRE_MANUAL_DISCLOSURE_BEFORE_PUBLIC=true "
                 "(synthetic-content disclosure is non-negotiable)"
-            )
-
-        if (
-            self.notify_enabled
-            and self.notifier == "telegram"
-            and not (self.telegram_bot_token and self.telegram_chat_id)
-        ):
-            raise ValueError(
-                "NOTIFY_ENABLED=true with NOTIFIER=telegram requires "
-                "TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID"
             )
 
         for _res in (self.video_resolution, self.shorts_resolution):
@@ -1147,8 +1063,12 @@ class Settings(BaseSettings):
                 "SILENT_PREVIEW_WINDOW_SEC must be <= OPENING_PEAK_WINDOW_SEC "
                 f"(got {self.silent_preview_window_sec} > {self.opening_peak_window_sec})"
             )
+        if self.min_template_duration_sec > self.max_template_duration_sec:
+            raise ValueError(
+                "MIN_TEMPLATE_DURATION_SEC must be <= MAX_TEMPLATE_DURATION_SEC "
+                f"(got {self.min_template_duration_sec} > {self.max_template_duration_sec})"
+            )
 
-        _ = self.notify_events_list  # validate parse
         return self
 
     # ----------------------------------------------------------- secrets/hash

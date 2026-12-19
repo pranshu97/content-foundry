@@ -6,8 +6,8 @@
 |---|---|
 | **Version** | 1.1.0 |
 | **Language** | Python ≥ 3.11 |
-| **Source** | 100 modules · ~26,600 LOC · 17 prompts · 295 typed settings |
-| **Tests** | 71 files · 994 passing · `ruff` + `mypy` + `no-secrets` clean |
+| **Source** | 90 modules · ~24,500 LOC · 16 prompts · 271 typed settings |
+| **Tests** | 68 files · 920 passing · `ruff` + `mypy` + `no-secrets` clean |
 | **Design spec** | 26 chapters (`spec/`) |
 | **License** | MIT |
 
@@ -15,10 +15,10 @@
 
 ## Abstract
 
-Content Foundry converts **any topic** (grounded in live web research, creator-supplied `--data` /
-`--instructions`, and optional labor-market feeds) into a **finished, upload-ready YouTube video or
-vertical Short** through seven core stages and specialized sub-agents. The system is built around four
-hard guarantees that distinguish it from a naive "prompt-to-video" script:
+Content Foundry converts **any topic** (grounded in live web research and creator-supplied `--data` /
+`--instructions`) into a **finished, upload-ready YouTube video or vertical Short** through seven core
+stages and specialized sub-agents. The system is built around four hard guarantees that distinguish it
+from a naive "prompt-to-video" script:
 
 1. **Grounding & verified provenance** — every statistic in the final script traces back to a fetched or creator-supplied `KeyFact` (ungrounded numbers are mechanically stripped), unverified `SOURCE //` badges are rejected, and all embedded video sources are automatically deduplicated into a `Sources:` block at the very bottom of the YouTube description.
 2. **Quality gating (script + storyboard)** — an automated, deterministic-first Judge scores every script against a 10-dimension rubric + hard gates, and a pre-render `StoryboardCritic` audits every visual shot *before* paid image tokens are spent.
@@ -98,13 +98,13 @@ flowchart LR
 
 | # | Stage | Responsibility | Artifact | LLM? |
 |---|-------|----------------|----------|------|
-| 1 | **fetch** | Pull job/salary/layoff/news signals; distill grounded facts | `data_brief.json` | No (deterministic) |
+| 1 | **fetch** | Pull topic web-search signals; distill grounded facts | `data_brief.json` | No (deterministic) |
 | 2 | **generate** | Write the script from the brief | `script.json` | Yes (or local) |
 | 3 | **judge** | Score on 10 dimensions → PASS / REVISE / FAIL | `judge_report.json` | Optional (hybrid) |
 | 4 | **voiceover** | TTS narration + word-level timings | `voiceover.json`, `narration.mp3` | No |
-| 5 | **visuals** | Thumbnail, per-scene images/B-roll, captions | `visuals.json`, `assets/…` | Optional |
-| 6 | **render** | Assemble audio + visuals + captions to mp4 | `video.json`, `video.mp4` | No |
-| 7 | **publish** | Upload as a Private draft (or dry-run) | `publish_result.json` | No |
+| 5 | **visuals** | Thumbnail, 3-tier routed graphics/B-roll/stills, captions | `visuals.json`, `assets/…` | Optional |
+| 6 | **render** | Assemble studio audio + visuals + overlays to mp4 | `video.json`, `video.mp4` | No |
+| 7 | **publish** | Upload as a Private/Unlisted draft (or dry-run) | `publish_result.json` | No |
 
 **Core agents (1–3)** produce a rubric-approved script; **production agents (4–7)** turn it into a
 published video. Stage 3 is a hard gate: production never begins on a failing script.
@@ -115,8 +115,8 @@ published video. Stage 3 is a hard gate: production never begins on a failing sc
 
 **Deterministic-first.** Anything that *can* be computed with plain code *is* — data distillation
 (stage 1), six of ten Judge dimensions, template-fatigue detection, SEO, and captioning all run
-without tokens. LLM calls are reserved for the two genuinely subjective tasks (writing, and scoring
-the four subjective rubric dimensions), which minimizes cost and maximizes reproducibility.
+without tokens. LLM calls are reserved for the genuinely generative/evaluative tasks, minimizing
+cost and maximizing reproducibility.
 
 **Artifact-per-stage.** Every stage's output is a self-contained, schema-versioned JSON document
 written to `output/runs/<run_id>/`. This single decision yields resumability, hand-editability,
@@ -137,29 +137,27 @@ proceeds on the sources that succeeded), but a missing disclosure hard-blocks pu
 
 ```
 src/content_foundry/
-├── cli.py            # Typer CLI + Rich progress reporter (18 commands)
-├── config.py         # pydantic-settings: 295 flat typed settings, zero-drift env sync
+├── cli.py            # Typer CLI + Rich progress reporter (16 commands)
+├── config.py         # pydantic-settings: 271 flat typed settings, zero-drift env sync
 ├── errors.py         # ContentFoundryError hierarchy
 ├── logging.py        # structlog configuration + per-run JSONL sink
-├── scheduler.py      # APScheduler cron entry point
 ├── agents/           # 7 core agents + planner, researcher, directors & storyboard critic (19 files)
 ├── models/           # Pydantic artifact schemas (DataBrief, ResearchBrief, Script, …) (13 files)
-├── providers/        # Google/Anthropic/OpenAI/Local LLM, TTS, image, B-roll, FFmpeg, YouTube (17 files)
-├── datasources/      # Search (DDG/Tavily/Brave chain) + Adzuna, layoffs RSS, news, BLS (8 files)
+├── providers/        # Google/Anthropic/OpenAI/Local LLM, TTS, Google Image, B-roll, FFmpeg, YouTube (17 files)
+├── datasources/      # Domain-agnostic Web Search (DuckDuckGo / Tavily / Brave chain) (4 files)
 ├── pipeline/         # Orchestrator, creator_data, topic_relevance, artifacts, packaging (7 files)
-├── production/       # motion_graphics (7 templates), visual_router, sound_design, seo, affiliate, … (15 files)
+├── production/       # motion_graphics (7 templates), visual_router, sound_design, seo, affiliate, … (14 files)
 ├── persistence/      # SQLAlchemy models + repository (4 files)
-├── safeguards/       # grounding, disclosure (3 files)
-├── notifications/    # Telegram / null notifier + credit monitor (5 files)
+├── safeguards/       # grounding, disclosure, budget CreditMonitor (4 files)
 ├── templates/        # the 6 rotating structural script templates (2 files)
-└── prompts/          # externalized XML-structured prompt templates (17 .txt files + loader)
+└── prompts/          # externalized XML-structured prompt templates (16 .txt files + loader)
 ```
 
 ### 4.2 Layering
 
 ```mermaid
 flowchart TD
-    CLI[cli.py / scheduler.py] --> ORCH[pipeline.Orchestrator]
+    CLI[cli.py] --> ORCH[pipeline.Orchestrator]
     ORCH --> AG[agents/*]
     ORCH --> REPO[persistence.Repository]
     AG --> PROV[providers/*]
@@ -361,9 +359,9 @@ flowchart LR
 | Capability | Providers |
 |------------|-----------|
 | **LLM** | **Google Gemini** (best-first model fallback chain) · Anthropic · OpenAI · Local (OpenAI-compatible) |
-| **TTS** | **IndexTTS-2** (free voice cloning + disentangled emotion, separate venv) · **Chatterbox** (free voice cloning, MIT) · **Edge** (free, online) · **Piper** (free, offline) · ElevenLabs · OpenAI |
-| **Visuals & Graphics** | **Playwright 7-Template Motion-Graphics Engine** (1080p30 HTML/CSS/SVG → FFmpeg) · Google Image (best-first model chain, isolated `GOOGLE_IMAGE_API_KEY`) · OpenAI · Stability · Pollinations · Pexels/Pixabay/Coverr B-roll · matplotlib diagrams |
-| **Render** | ffmpeg (`h264_nvenc`/`qsv`/`amf` → `libx264` auto-fallback, `loudnorm`, `atempo`, `zoompan`) · MoviePy (stub) · Avatar (stub) |
+| **TTS** | **IndexTTS-2** (free voice cloning + disentangled emotion, separate venv) · **Chatterbox** (free voice cloning, MIT) · **Edge** (free, online) · ElevenLabs |
+| **Visuals & Graphics** | **Playwright 7-Template Motion-Graphics Engine** (1080p30 HTML/CSS/SVG → FFmpeg) · Google Image (best-first model chain, isolated `GOOGLE_IMAGE_API_KEY`) · Pexels/Pixabay B-roll |
+| **Render** | FFmpeg (`h264_nvenc`/`qsv`/`amf` → `libx264` auto-fallback, `loudnorm`, `atempo`, `zoompan`) |
 | **Publish** | YouTube Data API v3 (OAuth + read-only Data-API client for outlier mining & live title sync) |
 
 ---
@@ -376,10 +374,11 @@ Three deterministic safeguards enforce the project's non-negotiable guarantees:
 required to map to a scene `fact_ref` that exists in the `DataBrief`; unmapped stats are stripped
 during generation and drive the Judge's grounding score.
 
-**Source attribution** (`stamp_sources`). A hard rule: *a statistic is never shown without its exact
-source*. For every scene whose narration still cites a (grounded) stat, the referenced fact's source
-is stamped into the on-screen caption (`… · Source: Adzuna`). This runs **in code** after grounding
-repair, so the guarantee holds even when the model omits it — and it is idempotent across re-runs.
+**Source attribution** (`stamp_sources`). A hard rule: *a statistic with an external source is never
+shown without its exact source*. For every scene whose narration still cites a grounded stat, the
+referenced fact's verified domain/outlet is stamped into `visual_source` / `on_screen_text` (`… ·
+Source: nature.com`). This runs **in code** after grounding repair, so the guarantee holds even when
+the model omits it — and it is idempotent across re-runs.
 
 **Disclosure** (`safeguards/disclosure.py`). `synthetic_disclosure` is always set and surfaced in the
 description; a regex verifies the disclosure phrase. The publish path resolves to a hard gate:
@@ -404,7 +403,7 @@ ContentFoundryError
 ├── LLMError                  # provider failure after retries + fallback
 ├── BudgetExhaustedError      # month-to-date spend hit the cap
 ├── SchemaValidationError     # artifact/JSON invalid
-├── GroundingError · TTSError · RenderError · PublishError
+├── TTSError · RenderError · PublishError
 ```
 
 **Layered policy:**
@@ -414,7 +413,7 @@ ContentFoundryError
 | Network (sources, LLM, TTS, image, upload) | `tenacity` exponential backoff, then provider fallback |
 | Data sources | Degrade gracefully — proceed on whatever succeeded, as long as ≥ `MIN_FACTS` |
 | LLM output | Reformat-retry on bad JSON; type-coercion on malformed fields; strip on ungrounded stats |
-| Render | Surface real ffmpeg stderr; optional avatar→ffmpeg fallback |
+| Render | Surface real ffmpeg stderr; auto-fallback from GPU encoder to `libx264` |
 | Compliance | Fail closed — hard gate, never bypassed |
 
 Failures are recoverable by construction: because each completed stage is persisted, an error at
@@ -426,31 +425,29 @@ stage *k* is fixed and the run resumes at *k*, never from the top.
 
 Cost is a first-class configuration axis, tunable per stage:
 
-1. **Local LLM** — `PRIMARY_PROVIDER=local` (Ollama); generation & judging free.
-2. **Free voice** — `TTS_PROVIDER=edge` (online) or `piper` (offline), or `chatterbox` / `indextts` to clone your own voice (local, GPU-accelerated). *(TTS is the single largest paid cost otherwise.)*
-3. **Free visuals** — procedural cards (`IMAGE_PROVIDER=none`) + a free Pexels key for real B-roll.
+1. **Free Gemini chain or Local LLM** — `PRIMARY_PROVIDER=google` (free-tier AI Studio) or `local` (Ollama); generation & judging free.
+2. **Free voice** — `TTS_PROVIDER=edge` (online), or `chatterbox` / `indextts` to clone your own voice (local, GPU-accelerated). *(Paid option: `elevenlabs`.)*
+3. **Free visuals** — `IMAGE_PROVIDER=none` + `ENABLE_PROGRAMMATIC_GRAPHICS=true` (7 animated 1080p Playwright templates) + free Pexels/Pixabay keys for real B-roll.
 4. **Deterministic judge** — `JUDGE_MODE=deterministic` spends zero tokens.
-5. **Budget cap** — `ENFORCE_BUDGET_CAP` hard-stops a run at the monthly budget.
+5. **Budget cap** — `ENFORCE_BUDGET_CAP` (`safeguards/budget.py`) hard-stops a run at `MONTHLY_BUDGET_USD`.
 6. **`--profile cheap`** — bundles the above into one flag.
 
 | Configuration | Approx. cost / video |
 |---------------|:--------------------:|
-| Fully local (Ollama + Edge/Piper + cards) | **~$0** |
-| Local LLM + cloud TTS | ~$0.10 |
-| All paid cloud defaults | ~$2 |
+| Fully local / Gemini free-tier + Edge/IndexTTS-2 + Playwright + Pexels | **~$0** |
+| Free text/voice + paid Google scene & thumbnail images | ~$0.10–$0.30 |
+| All paid cloud defaults (Anthropic/OpenAI + ElevenLabs + Google Image) | ~$1–$2 |
 
 ---
 
 ## 13. Observability
 
 - **Structured logging** via `structlog` — every stage emits machine-parseable events; log level and
-  JSON/console format are configurable.
+  JSON/console format are configurable, and `RUN_LOG_ENABLED=true` tees every run to `output/runs/<id>/run.log`.
 - **Live progress** — a Rich-based reporter renders a spinner and clean per-stage progress lines for
   interactive runs, backed by the same event stream as the logs.
 - **Provenance** — every artifact records the producing code, model, and config hash.
-- **Review dashboard** — a read-mostly Streamlit UI (`content-foundry dashboard`) to spot-check Judge
-  reports, watch for generic-content drift, and approve drafts — the thin human layer that keeps a
-  person out of the writing loop but in the approval loop.
+- **CLI inspection & review bundle** — `content-foundry report`, `status`, `list`, and per-run `package.md` surface every rubric score, embedded source URL, and YouTube Studio sign-off checklist.
 
 ---
 
@@ -458,11 +455,11 @@ Cost is a first-class configuration axis, tunable per stage:
 
 | Metric | Value |
 |--------|-------|
-| Test files | 71 |
-| Tests | **994 passing** |
-| Coverage | **~86%** branch + line (gate: 85%) |
+| Test files | 68 |
+| Tests | **920 passing** |
+| Coverage | **~87%** branch + line (gate: 85%) |
 | Lint & hooks | `ruff` + `ruff-format` + `mypy` + `check_no_secrets.py` — all 4 pre-commit hooks green |
-| Config hygiene | 295 `Settings` fields strictly synced across `.env`, `.env.example`, and `data/env.example` (0 drift, 0 dead fields) |
+| Config hygiene | 271 `Settings` fields strictly synced across `.env`, `.env.example`, and `data/env.example` (0 drift, 0 dead fields) |
 
 **Principles.** Tests are **hermetic** — an autouse fixture points the settings loader at a
 non-existent dotenv and injects a controlled environment, so a developer's real `.env` can never leak
@@ -520,14 +517,13 @@ A selection of decisions and hardening that shaped the current system:
 |---------|-----------|
 | **Config & models** | `pydantic`, `pydantic-settings` |
 | **LLM** | Google Gemini REST (`httpx`), `anthropic`, `openai` (+ any OpenAI-compatible local server) |
-| **Data & search** | `httpx`, `ddgs` (DuckDuckGo) + Tavily/Brave REST, `lxml`, `python-dateutil` |
+| **Data & search** | `httpx`, `ddgs` (DuckDuckGo) + Tavily/Brave REST |
 | **Persistence** | `SQLAlchemy` + SQLite |
-| **CLI & scheduling** | `typer`, `rich`, `APScheduler` |
-| **TTS & prosody** | `indextts` (IndexTTS-2, separate venv), `chatterbox-tts`, `edge-tts`, `piper-tts`, `elevenlabs`, `num2words` |
-| **Visuals, motion graphics & audio** | `playwright` (headless Chromium 1080p templates), `matplotlib`, `Pillow`, `ffmpeg-python`, `pydub`, `rembg` |
+| **CLI** | `typer`, `rich` |
+| **TTS & prosody** | `indextts` (IndexTTS-2, separate venv), `chatterbox-tts`, `edge-tts`, `elevenlabs`, `num2words` |
+| **Visuals, motion graphics & audio** | `playwright` (headless Chromium 1080p templates), `Pillow`, `ffmpeg-python`, `pydub` |
 | **Publishing** | `google-api-python-client`, `google-auth-oauthlib` |
 | **Reliability & logging** | `tenacity`, `structlog` |
-| **Dashboard** | `streamlit` |
 | **Dev & security** | `pytest`, `pytest-cov`, `pytest-mock`, `respx`, `ruff`, `mypy`, `pre-commit`, `scripts/check_no_secrets.py` |
 
 ---
@@ -538,10 +534,10 @@ A selection of decisions and hardening that shaped the current system:
 
 | | |
 |---|---|
-| Source modules | 100 files · ~26,600 LOC (+ 17 prompt files) |
-| Tests | 71 files · 994 passing |
+| Source modules | 90 files · ~24,500 LOC (+ 16 prompt files) |
+| Tests | 68 files · 920 passing |
 | Design spec | 26 chapters |
-| Coverage / gate | ~86% branch+line / all 4 pre-commit hooks green |
+| Coverage / gate | ~87% branch+line / all 4 pre-commit hooks green |
 
 **Glossary**
 
@@ -559,5 +555,4 @@ A selection of decisions and hardening that shaped the current system:
 ---
 
 *Content Foundry is specified in 26 chapters under `spec/` and documented for operators in
-`Tutorial.md`. This report describes the system as implemented at version 1.0.0.*
-1
+`Tutorial.md`. This report describes the system as implemented at version 1.1.0.*

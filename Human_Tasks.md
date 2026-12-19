@@ -67,17 +67,15 @@ Things a **human** must do to get this running from scratch. The agent can write
   - Pexels — [pexels.com/api](https://www.pexels.com/api/) → `PEXELS_API_KEY=`
   - Pixabay — [pixabay.com/api/docs](https://pixabay.com/api/docs/) → `PIXABAY_API_KEY=`
   Two sources = a bigger, more varied clip pool. With `IMAGE_PROVIDER=none`, any beat without a qualifying B-roll clip automatically promotes to an animated Playwright motion graphic (zero ugly static slides).
-- [ ] _(opt)_ **Paid Google AI Studio images (isolated key):** Google image models (`gemini-3-pro-image`, `gemini-3.1-flash-image`, `gemini-2.5-flash-image`) require a billed AI Studio project. Set `IMAGE_PROVIDER=google` and paste the billed project's key into `GOOGLE_IMAGE_API_KEY=` — text LLM calls **never** read `GOOGLE_IMAGE_API_KEY`, so your text traffic stays on the free `GOOGLE_API_KEY` project. *(Note: Pollinations' anonymous endpoint now paywalls with `HTTP 402` after ~1 call; if it trips, the circuit-breaker fast-fails and cascades to B-roll / Playwright motion graphics.)*
+- [ ] _(opt)_ **Paid Google AI Studio images (isolated key):** Google image models (`gemini-3-pro-image`, `gemini-3.1-flash-image`, `gemini-2.5-flash-image`) require a billed AI Studio project. Set `IMAGE_PROVIDER=google` and paste the billed project's key into `GOOGLE_IMAGE_API_KEY=` — text LLM calls **never** read `GOOGLE_IMAGE_API_KEY`, so your text traffic stays on the free `GOOGLE_API_KEY` project.
 
 ## 7. Voiceover (TTS)
 
 - [ ] **Free, no key** (recommended to start) — Microsoft Edge neural voices:
   ```ini
   TTS_PROVIDER=edge
-  TTS_VOICE_MALE=en-US-GuyNeural
-  TTS_VOICE_FEMALE=en-US-AriaNeural
+  TTS_VOICE_ID=en-US-AriaNeural
   ```
-  The narrator alternates male/female by run number.
 - [ ] _(opt)_ Higher quality, paid: [ElevenLabs](https://elevenlabs.io) — `TTS_PROVIDER=elevenlabs`, `ELEVENLABS_API_KEY=...`, `TTS_VOICE_ID=Rachel`
 - [ ] _(opt)_ **Your own voice, free** — clone it locally with Chatterbox (MIT-licensed, safe to monetize):
   ```ini
@@ -138,8 +136,7 @@ project is known-good on (Windows 11, RTX 3060 Laptop, 6 GB VRAM):
 Also external to pip, so back them up or be ready to re-fetch:
 - **ffmpeg** 8.1.1 (Gyan essentials build) — on PATH, or `FFMPEG_PATH` in `.env`
 - **IndexTTS-2 checkpoints** ~8 GB in `D:\index-tts\checkpoints` (re-downloadable with the `hf download` above)
-- **Piper voice** `.onnx` + `.onnx.json`, only if `TTS_PROVIDER=piper`
-- **`assets/voice_reference.wav`** and **`assets/avatar.png`** — yours, irreplaceable; see step 14
+- **`assets/voice_reference.wav`** and **`assets/avatar.png`** — yours, irreplaceable; see step 13
 
 ## 8. YouTube publishing (only when you're ready to upload)
 
@@ -175,48 +172,31 @@ Uses a **read-only** YouTube Data API v3 **key** (separate from the OAuth publis
   ```
   Leave `IDEA_MINING_CHANNELS` blank to search videos by your topic (most relevant), or pin `@handles` / URLs / `UC…` ids.
 
-## 9. Notifications — Telegram _(opt, free)_
-
-- [ ] Create a bot: message [@BotFather](https://t.me/BotFather) → `/newbot` → copy the token.
-- [ ] Get your chat id: message [@userinfobot](https://t.me/userinfobot) → copy the numeric id.
-- [ ] In `.env`:
-  ```ini
-  NOTIFY_ENABLED=true
-  NOTIFIER=telegram
-  TELEGRAM_BOT_TOKEN=<token>
-  TELEGRAM_CHAT_ID=<id>
-  ```
-  (Or set `NOTIFY_ENABLED=false` to skip notifications entirely.)
-
-## 10. Sound effects _(opt)_
+## 9. Sound effects _(opt)_
 
 - [ ] A local SFX library ships in `data/sounds`. To mix effects in: `SFX_ENABLED=true`
 - [ ] _(opt)_ Auto-download missing effects — get a [Freesound key](https://freesound.org/apiv2/apply/) → `FREESOUND_API_KEY=`
 
-## 11. Budget guard _(opt but recommended)_
+## 10. Budget guard _(opt but recommended)_
 
-- [ ] Set `MONTHLY_BUDGET_USD=20` and `ENFORCE_BUDGET_CAP=true` — hard-stops a run once estimated month-to-date spend hits the cap. On the free Gemini + Edge + Pexels stack, real spend is ~$0.
+- [ ] Set `MONTHLY_BUDGET_USD=20` and `ENFORCE_BUDGET_CAP=true` — hard-stops a run once estimated month-to-date spend hits the cap. On the free Gemini + Edge/IndexTTS-2 + Pexels + Playwright stack, real spend is ~$0.
 
-## 12. First run (verify the whole pipeline)
+## 11. First run (verify the whole pipeline)
 
 - [ ] Smoke test (no media, stops at the Judge):
   ```powershell
   content-foundry run --niche "tech careers" --to-stage judge
   ```
-- [ ] Full local render (no upload) — then watch `output/runs/<id>/video.mp4`:
+- [ ] Full local render (no upload) — then watch `output/runs/<id>/assets/video.mp4`:
   ```powershell
   content-foundry run --niche "your niche" --idea "your idea" --to-stage render
   ```
 - [ ] Publish the reviewed draft when happy:
   ```powershell
-  content-foundry run --run-id <id> --from-stage publish
-  ```
-- [ ] _(opt)_ Review dashboard:
-  ```powershell
-  streamlit run dashboard/app.py
+  content-foundry publish --run-id <id>
   ```
 
-## 13. Affiliate links _(opt, monetization)_
+## 12. Affiliate links _(opt, monetization)_
 
 Off by default. When on, topic-relevant resource links + a disclosure are appended to every
 description (and the top comment). You paste ONLY your referral link/tag per platform — the pipeline
@@ -226,7 +206,8 @@ picks which to show per video (no per-video product curation). Blank platforms a
   tag (looks like `yourname-20`) → `AMAZON_ASSOC_TAG=yourname-20`. Note: Amazon needs **3 qualifying
   sales within 180 days** to keep the account (and to unlock the Product Advertising API later); until
   then the pipeline finds products via web search and appends your tag.
-- [ ] **AlgoExpert** tryexponent.com` / `aced.io`): join their affiliate/partner program → set `AFFILIATE_EXPONENT_URL=` or just your code in `AFFILIATE_EXPONENT_ID=` (uses `?ref=`, handled automatically).
+- [ ] **AlgoExpert** (`algoexpert.io`): set `AFFILIATE_ALGOEXPERT_URL=` if enrolled.
+- [ ] **Exponent** (`tryexponent.com` / `aced.io`): join their affiliate/partner program → set `AFFILIATE_EXPONENT_URL=` or just your code in `AFFILIATE_EXPONENT_ID=` (uses `?ref=`, handled automatically).
 - [ ] **LeetCode**: no public affiliate program at time of writing — if you have a referral/creator
   link set `AFFILIATE_LEETCODE_URL=`, otherwise leave blank (it's skipped).
 - [ ] **Coursera** (`coursera.org`): join via the **Impact** network → generate your tracking/deep link
@@ -237,10 +218,8 @@ picks which to show per video (no per-video product curation). Blank platforms a
   (a full referral URL) or `AFFILIATE_DESIGNGURUS_ID=` (just your affiliate id; a real Grokking course
   link is resolved per video when the topic fits).
 - [ ] **Fenzo AI** (`fenzo.ai`, Educative's AI interactive course generator): set `AFFILIATE_FENZO_URL=` or `AFFILIATE_FENZO_ID=` (`?ref=`; universal candidate that fills remaining slots under `AFFILIATE_MAX_LINKS`).
-- [ ] _(opt)_ **Curated niche catalog (`data/affiliate_catalog.json`):** copy `data/affiliate_catalog.example.json` to `data/affiliate_catalog.json` (gitignored) and set `AFFILIATE_CURATED_CATALOG=data/affiliate_catalog.json` to match verified books/courses offline before falling back to web searcheir affiliate program → set `AFFILIATE_DESIGNGURUS_URL=`
-  (a full referral URL) or `AFFILIATE_DESIGNGURUS_ID=` (just your affiliate id; a real Grokking course
-  link is resolved per video when the topic fits).
-- [ ] Turn it on: `AFFILIATE_ENABLED=true` (tune `AFFILIATE_MAX_LINKS`, `AFFILIATE_IN_COMMENT`).
+- [ ] _(opt)_ **Curated niche catalog (`data/affiliate_catalog.json`):** copy `data/affiliate_catalog.example.json` to `data/affiliate_catalog.json` (gitignored) and set `AFFILIATE_CURATED_CATALOG=data/affiliate_catalog.json` to match verified books/courses offline before falling back to web search.
+- [ ] Turn it on: `AFFILIATE_ENABLED=true` (tune `AFFILIATE_MAX_LINKS`, `AFFILIATE_IN_COMMENT`, `AFFILIATE_PERK_TEXT`).
 - [ ] **Comment + pin:** set `PUBLISH_TOP_COMMENT=true` to post the resources as a comment (needs the
   `youtube.force-ssl` scope — delete your `YOUTUBE_TOKEN_FILE` once to re-consent). The Data API
   **cannot pin** a comment; pin it with one click in Studio (Comments → ⋮ → Pin).
@@ -251,7 +230,7 @@ picks which to show per video (no per-video product curation). Blank platforms a
 _The script may also SAY "link in the description" for a resource that fits the video (higher CTR), but
 it will never claim to have personally used a product._
 
-## 14. Back up what git does **not** have
+## 13. Back up what git does **not** have
 
 Everything that makes this checkout *yours* is deliberately gitignored — the keys, the OAuth token,
 your voice sample and face, your curated catalog, your private notes. A fresh clone plus a dead

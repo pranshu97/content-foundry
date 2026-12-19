@@ -304,3 +304,39 @@ class TestToneForScript:
     def test_unknown_template_stays_on_the_safe_baseline(self):
         assert tone_for_script("") == "neutral"
         assert tone_for_script("something_new") == "neutral"
+
+
+class TestSentenceChunkWordTimings:
+    def test_plan_sentence_chunks_matches_direct_chunking_and_locks_sentence_edges(self):
+        from content_foundry.providers.text_normalize import prepare_tts_text
+        from content_foundry.providers.tts import (
+            _plan_sentence_chunks,
+            sentence_chunk_word_timings,
+            spoken_word_weights,
+        )
+
+        text = (
+            "Short opening hook. "
+            "Microsoft's spending surged 79 percent from $64.6 billion to $115.9 billion in 2026. "
+            "Keep loop readiness sharp."
+        )
+        pron = {"VEO": "V E O"}
+        direct = _chunk_for_tts(prepare_tts_text(text, pron), max_chars=250, single_sentence=True)
+        flat, groups = _plan_sentence_chunks(text, pron, max_chars=250)
+        assert flat == direct
+        assert len(groups) == 3
+
+        # Expanded numbers ("$115.9") must outweigh tiny function words ("to", "in").
+        w_short, w_num = spoken_word_weights(["to", "$115.9"], pron)
+        assert w_num > w_short * 4
+
+        # Sentence 0 = 1.8s, Sentence 1 = 8.2s, Sentence 2 = 2.0s -> exact sentence boundaries!
+        timings = sentence_chunk_word_timings(
+            text, groups, [1.8, 8.2, 2.0], pron, total_duration=12.0
+        )
+        assert [t.word for t in timings] == text.split()
+        # Sentence 1 ("Microsoft's...") is word index 3 and must start at exactly 1.8s.
+        assert timings[3].start == pytest.approx(1.8)
+        # Sentence 2 ("Keep...") is the last 4 words and must start at exactly 10.0s (1.8 + 8.2).
+        assert timings[-4].start == pytest.approx(10.0)
+        assert timings[-1].end == pytest.approx(12.0)

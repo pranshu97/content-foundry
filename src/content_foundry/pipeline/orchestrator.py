@@ -1,5 +1,5 @@
 """Pipeline orchestrator — sequences stages, drives the revision loop, enforces resumability,
-the production gate, persistence, and notifications (Ch. 14)."""
+the production gate, budget cap, and persistence (Ch. 14)."""
 
 from __future__ import annotations
 
@@ -23,7 +23,16 @@ from ..agents import (
     Visuals,
     Voiceover,
 )
-from ..agents.judge_checks import redundancy_report
+from ..agents.judge_checks import (
+    credential_recital_report,
+    custom_ending_requested,
+    detect_shell_expanded_dollars,
+    open_loop_report,
+    prompt_meta_leak_report,
+    redundancy_report,
+    serious_tone_requested,
+    specified_figures_report,
+)
 from ..agents.research import research_key_facts
 from ..agents.voiceover import reassemble_saved
 from ..config import get_settings
@@ -43,7 +52,6 @@ from ..models import (
     VisualPackage,
     VoiceoverAsset,
 )
-from ..notifications import CreditMonitor, build_notifier
 from ..persistence import Repository, init_db, make_engine, make_session_factory
 from ..production.captions import write_srt
 from ..providers import (
@@ -55,6 +63,7 @@ from ..providers import (
     build_sfx_client,
     build_tts_provider,
 )
+from ..safeguards import CreditMonitor
 from ..templates import get_template, pick_perspective_modifier, select_template
 from .artifacts import (
     ARTIFACT_FILENAMES,
@@ -103,7 +112,6 @@ class Orchestrator:
         settings=None,
         *,
         repository: Repository | None = None,
-        notifier=None,
         dry_run: bool = False,
         llm_provider=None,
         sources=None,
@@ -127,7 +135,6 @@ class Orchestrator:
             configure_logging()
         self.log = get_logger(component="orchestrator")
         self.repo = repository or self._build_repo()
-        self.notifier = notifier or build_notifier(self.s)
         self.dry_run = dry_run
         self._llm = llm_provider
         self._sources = sources
@@ -144,9 +151,7 @@ class Orchestrator:
         self._script_directions_text = ""  # steer for script generation (routed or verbatim)
         self._research_queries: list[str] = []  # planner-derived web searches for research
         self.credit = CreditMonitor(
-            self.notifier,
             budget_usd=self.s.monthly_budget_usd,
-            threshold_pct=self.s.low_credit_threshold_pct,
             month_to_date_usd=float(self.repo.get_meta("spend_month", "0") or 0),
         )
 
@@ -207,7 +212,7 @@ class Orchestrator:
         # angle/emphasis. Persisted + reused on a re-run exactly like the idea, so the whole run stays
         # pointed the way the creator asked even when re-run later without --instructions.
         self._run_instructions = (
-            instructions or load_run_instructions(run_id, self.s.output_dir) or ""
+            resolve_data(instructions) or load_run_instructions(run_id, self.s.output_dir) or ""
         ).strip()
         if self._run_instructions:
             save_run_instructions(paths, self._run_instructions)
@@ -230,6 +235,16 @@ class Orchestrator:
             self._plan_instructions(idea or niche, paths)
         self.log.info("run_start", run_id=run_id, from_stage=from_stage, to_stage=to_stage)
         self._emit("start", run_id=run_id, from_stage=from_stage, to_stage=to_stage, niche=niche)
+        shell_corrupt = detect_shell_expanded_dollars(f"{idea or ''}\n{self._run_instructions}")
+        if shell_corrupt:
+            self.log.warning("shell_dollar_expansion_detected", run_id=run_id, detail=shell_corrupt)
+            self._emit(
+                "warn",
+                message=(
+                    f"Possible shell '$variable' stripping in idea/instructions ({shell_corrupt}). "
+                    "In PowerShell, wrap --idea / --instructions in single quotes ('...') or pass a .txt file."
+                ),
+            )
 
         produced: dict[str, object] = {}
         hashes: dict[str, str] = {}
@@ -251,32 +266,11 @@ class Orchestrator:
         except ContentFoundryError as exc:
             self.repo.update_run(run_id, state=RunState.FAILED.value)
             self._persist_spend()
-            self.notifier.send(
-                "run_failed",
-                "❌ Run failed",
-                f"{run_id}: {type(exc).__name__}: {exc}",
-                meta={"run_id": run_id},
-            )
             self.log.error("run_failed", run_id=run_id, error=str(exc))
             raise
 
         self._persist_spend()
         result.duration_sec = round(time.time() - start, 2)
-        if result.final_state == RunState.FAILED:
-            self.notifier.send(
-                "run_failed",
-                "❌ Run failed",
-                f"{run_id}: ended in FAILED state",
-                meta={"run_id": run_id},
-            )
-        else:
-            self.notifier.send(
-                "run_complete",
-                "✅ Run complete",
-                f"{run_id}: {result.final_state.value} "
-                f"verdict={result.verdict.value if result.verdict else 'n/a'}",
-                meta={"run_id": run_id},
-            )
         self.log.info("run_end", run_id=run_id, state=result.final_state.value)
         self._emit(
             "end",
@@ -302,14 +296,23 @@ class Orchestrator:
         idea=None,
     ) -> RunResult:
         run_root = paths.root
-        verdict = self._latest_verdict(run_id, produced)
+        if "fetch" in stages or "generate" in stages:
+            for stale_key in ("judge_report", "voiceover", "visuals", "video", "publish"):
+                produced.pop(stale_key, None)
+                hashes.pop(stale_key, None)
+            with contextlib.suppress(OSError):
+                paths.artifact("judge_report").unlink(missing_ok=True)
+            self.repo.update_run(run_id, final_verdict=None, approved_attempt_id=None)
+            verdict = None
+        else:
+            verdict = self._latest_verdict(run_id, produced)
         handled_judge = False
         gate_checked = False
         self._check_budget(run_id)
 
         for stage in stages:
             if stage == "fetch":
-                self._emit("step", label="Fetching labor-market data")
+                self._emit("step", label="Fetching topic signals")
                 brief = DataFetcher(self.s, self.repo, self._sources).run(
                     run_id, niche=niche, topic_seed=topic_seed or idea
                 )
@@ -350,7 +353,11 @@ class Orchestrator:
 
             elif stage in PRODUCTION_STAGES:
                 if not gate_checked:
-                    if not (force or verdict == Verdict.PASS):
+                    # `force=True` only bypasses the verdict check when invoking a standalone
+                    # production stage directly (`"judge" not in stages`); when the Judge ran in
+                    # this invocation, a non-PASS verdict MUST hard-block production stages.
+                    gate_ok = verdict == Verdict.PASS or (force and "judge" not in stages)
+                    if not gate_ok:
                         self.log.info(
                             "production_gate_blocked", run_id=run_id, verdict=str(verdict)
                         )
@@ -370,10 +377,10 @@ class Orchestrator:
         return self._build_result(run_id, stages, paths, produced)
 
     # ----------------------------------------------------- generate <-> judge
-    def _revise_reason(self, report, script) -> str | None:
-        """Human-readable 'why not PASS' for the progress line. Covers the length/completeness gate
-        (which is NOT a scored rubric dimension), failing hard floors, and template fatigue. Mirrors
-        the Judge's high-score gate relief so the shown floor matches the one actually enforced."""
+    def _revise_reason(self, report, script, brief=None) -> str | None:
+        """Human-readable 'why not PASS' for the progress line. Covers the length/completeness gate,
+        every deterministic hard gate (which are NOT scored rubric dimensions), failing hard floors
+        (respecting high-score gate relief), compliance, and template fatigue."""
         if report.verdict == Verdict.PASS:
             return None
         s = self.s
@@ -388,14 +395,46 @@ class Orchestrator:
                 f"too short ({script.word_count} words, need {floor}+ for target "
                 f"{s.effective_target_words}, {len(script.scenes)} scenes)"
             )
+        if not prompt_meta_leak_report(script)[0]:
+            bits.append("prompt meta-leak")
+        if not specified_figures_report(script, self._run_instructions, brief=brief)[0]:
+            bits.append("changed specified figures")
+        if not credential_recital_report(
+            script,
+            s.creator_bio,
+            is_short=s.is_short,
+            min_opening_sec=s.opening_peak_window_sec,
+        )[0]:
+            bits.append("credential recital")
+        if not s.is_short and not open_loop_report(script)[0]:
+            bits.append("unfulfilled open loop")
         if not redundancy_report(script, threshold=s.max_scene_similarity)[0]:
             bits.append("duplicate scenes")
+        serious = serious_tone_requested(self._run_instructions)
+        custom_end = custom_ending_requested(self._run_instructions)
+        relieved_dims = {"insight", "wittiness", "engagement"}
         for d in report.scores:
-            if not d.passed and d.minimum is not None:
-                bits.append(f"{d.dimension} {d.score:.1f}<{d.minimum:.1f}")
+            if d.dimension == "compliance" and not d.passed:
+                bits.append("missing synthetic disclosure")
+                continue
+            if d.minimum is None:
+                continue
+            base_min = (
+                0.0
+                if (
+                    (d.dimension == "wittiness" and serious)
+                    or (d.dimension == "ending" and custom_end)
+                )
+                else d.minimum
+            )
+            eff_min = round(base_min * (factor if d.dimension in relieved_dims else 1.0), 2)
+            if eff_min > 0 and d.score < eff_min:
+                bits.append(f"{d.dimension} {d.score:.1f}<{eff_min:.1f}")
         if report.template_fatigue:
             bits.append("template fatigue")
-        return "; ".join(bits) or f"score {report.weighted_total:.2f} < {self.s.pass_threshold}"
+        if not bits and report.weighted_total < s.pass_threshold:
+            bits.append(f"score {report.weighted_total:.2f} < {s.pass_threshold}")
+        return "; ".join(bits) or f"verdict {report.verdict.value}"
 
     def _resolve_idea(self, run_id, paths, brief, seed, recent_hooks, *, force=False) -> str:
         """The user's --idea (``seed``) FOCUSES the brainstormer rather than being used verbatim, so
@@ -744,6 +783,7 @@ class Orchestrator:
                 affiliate_candidates=aff_cands,
                 instructions=self._script_directions_text,
                 past_videos=self._published_videos(run_id),
+                raw_instructions=self._run_instructions,
             )
             self.repo.add_attempt(
                 attempt_id, run_id, db_offset + attempt_number, template.id, forced
@@ -787,7 +827,8 @@ class Orchestrator:
                 verdict=report.verdict.value,
                 total=report.weighted_total,
                 insight=report.insight_score,
-                reason=self._revise_reason(report, script),
+                llm_scored=bool(report.provenance.model),
+                reason=self._revise_reason(report, script, brief=gen_brief),
             )
 
             if report.verdict == Verdict.PASS:
@@ -864,6 +905,7 @@ class Orchestrator:
             research=research,
             affiliate_candidates=aff_cands,
             instructions=self._script_directions_text,
+            raw_instructions=self._run_instructions,
         )
         self.repo.add_attempt(attempt_id, run_id, 1, template.id, False)
         self._persist(
@@ -901,6 +943,7 @@ class Orchestrator:
             attempt_number=n,
             recent_template_ids=recent_ids,
             recent_hooks=recent_hooks,
+            instructions=self._run_instructions,
         )
         self._record_judge_attempt(run_id, attempt_id, report, paths, produced, hashes)
         state = (
@@ -908,9 +951,11 @@ class Orchestrator:
             if report.verdict == Verdict.PASS
             else (RunState.FAILED if report.verdict == Verdict.FAIL else RunState.JUDGED)
         )
-        fields = {"state": state.value, "final_verdict": report.verdict.value}
-        if report.verdict == Verdict.PASS:
-            fields["approved_attempt_id"] = attempt_id
+        fields: dict[str, object] = {
+            "state": state.value,
+            "final_verdict": report.verdict.value,
+            "approved_attempt_id": attempt_id if report.verdict == Verdict.PASS else None,
+        }
         self.repo.update_run(run_id, **fields)
         return report.verdict
 
@@ -1057,7 +1102,6 @@ class Orchestrator:
             )
             self.repo.update_run(run_id, state=RunState.PUBLISHED.value)
             self._write_end_screen(run_id, script, pub, paths)
-            self._publish_notifications(run_id, pub)
 
         self._emit("done", label=label)
 
@@ -1099,22 +1143,6 @@ class Orchestrator:
             )
         except Exception as exc:  # never break a publish over a sidecar
             self.log.warning("end_screen_failed", run_id=run_id, error=str(exc))
-
-    def _publish_notifications(self, run_id, pub: PublishResult) -> None:
-        if pub.upload_status in ("uploaded", "pending_manual_disclosure"):
-            self.notifier.send(
-                "video_uploaded",
-                "📤 Video uploaded",
-                f"{run_id}: {pub.video_url} ({pub.privacy_status})",
-                meta={"run_id": run_id},
-            )
-        if pub.privacy_status != "public" or pub.upload_status == "pending_manual_disclosure":
-            self.notifier.send(
-                "need_validation",
-                "🔎 Needs your go-live OK",
-                f"{run_id}: draft awaiting approval ({pub.upload_status})",
-                meta={"run_id": run_id},
-            )
 
     def _check_budget(self, run_id: str) -> None:
         """Hard budget cap (cost safety): abort before more spend once over the monthly budget."""
@@ -1188,6 +1216,8 @@ class Orchestrator:
             return
         for key in ARTIFACT_MODELS:
             if key in produced:
+                continue
+            if from_stage == "generate" and key == "judge_report":
                 continue
             path = paths.artifact(key)
             if path.exists():

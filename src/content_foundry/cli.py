@@ -34,7 +34,7 @@ _NEXT_STAGE = {
     "FETCHED": "generate",
     "GENERATED": "judge",
     "REVISING": "generate",
-    "JUDGED": "voiceover",
+    "JUDGED": "generate",
     "APPROVED": "voiceover",
     "VOICED": "visuals",
     "VISUALIZED": "render",
@@ -93,11 +93,15 @@ class _RunReporter:
             color = {"PASS": "green", "REVISE": "yellow", "FAIL": "red"}.get(verdict, "white")
             reason = d.get("reason")
             reason_txt = f"  [yellow]· {reason}[/]" if reason and verdict != "PASS" else ""
+            scale = "llm" if d.get("llm_scored") else "heuristic"
             self._c.print(
                 f"  [{color}]⚖ attempt {d['n']} → {verdict}[/]  [dim]score[/] "
-                f"[bold]{float(d['total']):.2f}[/][dim]/5 · insight[/] "
+                f"[bold]{float(d['total']):.2f}[/][dim]/5 ({scale}) · insight[/] "
                 f"{float(d['insight']):.1f}{reason_txt}"
             )
+        elif event == "warn":
+            self.close()
+            self._c.print(f"  [bold yellow]⚠[/] [yellow]{d['message']}[/]")
         elif event == "gate":
             self.close()
             if d.get("ok"):
@@ -228,7 +232,7 @@ def run(
     instructions: str | None = typer.Option(
         None,
         "--instructions",
-        help="Extra guidance for THIS video that STEERS both the research direction and the script's angle/emphasis/tone (e.g. 'focus on remote roles, keep it beginner-friendly'). Persisted per run and reused on a re-run.",
+        help="Extra guidance for THIS video (literal text or a path to a .txt/.md file) that STEERS both the research direction and the script's angle/emphasis/tone. Persisted per run and reused on a re-run.",
     ),
     data: str | None = typer.Option(
         None,
@@ -602,20 +606,6 @@ def report(run_id: str = typer.Option(..., "--run-id")) -> None:
     console.print(jr.summary)
 
 
-@app.command()
-def dashboard(port: int = typer.Option(8501)) -> None:  # pragma: no cover
-    """Launch the Streamlit review dashboard."""
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    app_path = Path(__file__).resolve().parents[2] / "dashboard" / "app.py"
-    subprocess.run(  # noqa: S603
-        [sys.executable, "-m", "streamlit", "run", str(app_path), "--server.port", str(port)],
-        check=False,
-    )
-
-
 @app.command("init-db")
 def init_db_cmd() -> None:
     """Create database tables."""
@@ -640,26 +630,6 @@ def config_check(profile: str | None = typer.Option(None)) -> None:
         table.add_row(name, state)
     console.print(table)
     console.print(f"config_hash: {settings.config_hash}")
-
-
-@app.command("notify-test")
-def notify_test() -> None:
-    """Send a sample of each configured NOTIFY_EVENTS alert."""
-    from .notifications import build_notifier
-
-    settings = get_settings()
-    notifier = build_notifier(settings)
-    for event in settings.notify_events_list:
-        notifier.send(event, f"[test] {event}", "Sample alert from content-foundry notify-test.")
-    console.print(f"[green]Sent {len(settings.notify_events_list)} test alert(s).[/green]")
-
-
-@app.command()
-def schedule(cron: str | None = typer.Option(None)) -> None:  # pragma: no cover
-    """Start the APScheduler loop."""
-    from .scheduler import start
-
-    start(cron=cron)
 
 
 if __name__ == "__main__":  # pragma: no cover

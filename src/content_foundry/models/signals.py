@@ -24,7 +24,7 @@ class RawSignal(BaseModel):
 class NormalizedSignal(BaseModel):
     """A source-agnostic, comparable signal used by ranking and distillation."""
 
-    source: str  # adzuna | layoffs | news | bls
+    source: str  # e.g. search
     kind: str  # one of SIGNAL_KINDS
     title: str
     value: str | None = None

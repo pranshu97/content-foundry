@@ -1,5 +1,6 @@
-"""Image provider protocol + OpenAI/Stability/Google/Pollinations adapters + a fallback wrapper
-(Ch. 11.5). SDKs / HTTP clients are imported lazily inside methods.
+"""Image provider protocol + Google AI Studio (Gemini / Imagen) adapter (Ch. 11.5).
+
+HTTP clients are imported lazily inside methods so importing this module has zero SDK overhead.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from ..logging import get_logger
 
 class _ImageClientError(Exception):
     """A 4xx from an image API (e.g. 400 paid-plan-required, 429 quota) — it will NOT recover on
-    retry, so we fail fast and let a fallback image provider take over."""
+    retry, so we fail fast and let a fallback image model take over."""
 
 
 _MAX_RAW_DETAIL = 600  # only for a body we cannot parse; the parsed summary below is far shorter
@@ -85,45 +86,6 @@ class ImageProvider(Protocol):
         ...
 
 
-class OpenAIImage:
-    name = "openai"
-
-    def __init__(self, api_key: str, model: str = "gpt-image-1") -> None:
-        self._api_key = api_key
-        self._model = model
-
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=0.5, max=8), reraise=True)
-    def generate(self, prompt: str, size: str = "1024x1024") -> bytes:
-        import base64
-
-        import openai  # lazy
-
-        client = openai.OpenAI(api_key=self._api_key)
-        resp = client.images.generate(model=self._model, prompt=prompt, size=size, n=1)
-        return base64.b64decode(resp.data[0].b64_json)
-
-
-class StabilityImage:
-    name = "stability"
-
-    def __init__(self, api_key: str) -> None:
-        self._api_key = api_key
-
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=0.5, max=8), reraise=True)
-    def generate(self, prompt: str, size: str = "1024x1024") -> bytes:
-        import httpx  # lazy-ish (core dep, kept local for symmetry)
-
-        resp = httpx.post(
-            "https://api.stability.ai/v2beta/stable-image/generate/core",
-            headers={"authorization": f"Bearer {self._api_key}", "accept": "image/*"},
-            files={"none": ""},
-            data={"prompt": prompt, "output_format": "png"},
-            timeout=60,
-        )
-        resp.raise_for_status()
-        return resp.content
-
-
 class GoogleImage:
     """Google AI Studio image generation. Supports BOTH Imagen (``imagen-*`` via the :predict endpoint)
     and Nano Banana / Gemini image models (``gemini-*-image`` via :generateContent), dispatched by the
@@ -148,6 +110,8 @@ class GoogleImage:
         self._api_key = api_key
         self._models = [model] if isinstance(model, str) else [m for m in model if m]
         self._aspect = aspect_ratio
+        self._depleted_models: set[str] = set()
+        self._depleted_err: Exception | None = None
         self._log = get_logger(component="image", provider="google")
 
     @property
@@ -158,17 +122,24 @@ class GoogleImage:
     def generate(self, prompt: str, size: str = "1024x1024") -> bytes:
         if not self._models:
             raise ValueError("No Google image model configured")
+        active_models = [m for m in self._models if m not in self._depleted_models]
+        if not active_models and self._depleted_err is not None:
+            raise self._depleted_err
         last: Exception | None = None
-        for model in self._models:
+        for model in active_models or self._models:
             try:
                 return self._generate_with(model, prompt)
             except Exception as exc:  # quota/404/5xx -> try the next-best model
                 last = exc
+                msg = str(exc)
+                if "image API 402:" in msg or "prepayment credits are depleted" in msg.lower():
+                    self._depleted_models.add(model)
+                    self._depleted_err = exc
                 self._log.warning(
                     "google_image_model_failed",
                     model=model,
                     error=type(exc).__name__,
-                    detail=str(exc)[:_LOG_DETAIL_CHARS],
+                    detail=msg[:_LOG_DETAIL_CHARS],
                 )
         assert last is not None  # the loop ran at least once, so a failure was recorded
         raise last
@@ -218,84 +189,3 @@ class GoogleImage:
             if b64:
                 return base64.b64decode(b64)
         raise ValueError("Gemini image model returned no image")
-
-
-class PollinationsImage:
-    """Free, no-key AI image generation via Pollinations.ai. The practical choice when a paid image
-    API isn't available: Google's Imagen is paid-only and its Nano Banana image model is blocked on
-    the free tier, while OpenAI/Stability both cost money. Fetches the rendered image over HTTP."""
-
-    name = "pollinations"
-    _BASE_URL = "https://image.pollinations.ai/prompt/"
-
-    def __init__(self, model: str = "flux") -> None:
-        self._model = model
-        self._consecutive_402 = 0
-        self._paywall_latched = False
-
-    def generate(self, prompt: str, size: str = "1280x720") -> bytes:
-        if self._paywall_latched:
-            raise _ImageClientError(
-                "Pollinations anonymous API latched off after repeated 402 Payment Required responses"
-            )
-        try:
-            data = self._fetch(prompt, size=size)
-            self._consecutive_402 = 0
-            return data
-        except _ImageClientError as exc:
-            if "402" in str(exc):
-                self._consecutive_402 += 1
-                if self._consecutive_402 >= 2:
-                    self._paywall_latched = True
-            raise
-
-    @retry(
-        stop=stop_after_attempt(2),
-        wait=wait_exponential(multiplier=0.5, max=4),
-        reraise=True,
-        retry=retry_if_not_exception_type(_ImageClientError),
-    )
-    def _fetch(self, prompt: str, *, size: str) -> bytes:
-        import urllib.parse
-
-        import httpx  # lazy-ish (core dep, kept local for symmetry)
-
-        width, _, height = size.partition("x")
-        resp = httpx.get(
-            self._BASE_URL + urllib.parse.quote(prompt),
-            params={
-                "width": int(width or 1280),
-                "height": int(height or 720),
-                "nologo": "true",
-                "model": self._model,
-            },
-            timeout=90,
-            follow_redirects=True,
-        )
-        _raise_for_image_status(resp)
-        return resp.content
-
-
-class FallbackImageProvider:
-    """Try the primary image provider; on ANY failure, fall back to the secondary. Lets a
-    high-quality but paid/limited primary (e.g. Imagen) sit in front of a free safety net
-    (Pollinations): if the primary is unavailable (paid-plan, quota, outage) the fallback still
-    produces a thumbnail."""
-
-    def __init__(self, primary: ImageProvider, secondary: ImageProvider) -> None:
-        self.primary = primary
-        self.secondary = secondary
-        self.name = getattr(primary, "name", "image")
-        self._log = get_logger(component="image_fallback")
-
-    def generate(self, prompt: str, size: str = "1024x1024") -> bytes:
-        try:
-            return self.primary.generate(prompt, size=size)
-        except Exception as exc:  # any primary failure -> use the free fallback
-            self._log.warning(
-                "image_primary_failed_using_fallback",
-                primary=getattr(self.primary, "name", "?"),
-                fallback=getattr(self.secondary, "name", "?"),
-                error=str(exc)[:200],
-            )
-            return self.secondary.generate(prompt, size=size)

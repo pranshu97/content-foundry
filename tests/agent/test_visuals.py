@@ -41,15 +41,12 @@ def test_build_image_prompt_is_pure():
     assert "no real people" in p1
 
 
-def test_thumbnail_text_capped_and_emotion_detected():
-    from content_foundry.agents.visuals import _cap_words, _detect_emotion
+def test_thumbnail_text_capped():
+    from content_foundry.agents.visuals import _cap_words
 
     # Word cap keeps a thumbnail overlay scannable (<= N big words); short lines pass through.
     assert _cap_words("ONE TWO THREE FOUR FIVE SIX SEVEN", 5) == "ONE TWO THREE FOUR FIVE"
     assert _cap_words("STOP APPLYING WRONG", 5) == "STOP APPLYING WRONG"
-    # Emotion detection drives the avatar_<emotion>.png variant choice (else the base avatar).
-    assert _detect_emotion("a shocked person staring at a laptop, red X") == "shocked"
-    assert _detect_emotion("dramatic blue and red split lighting, bold") == ""  # none named
 
 
 def test_thumbnail_prompt_is_saved_edited_and_overridable(settings, good_script, tmp_path):
@@ -110,15 +107,12 @@ def test_ensure_upload_safe_thumbnail_shrinks_oversize(tmp_path):
 def test_thumbnail_fallback_bg_is_a_designed_nonempty_frame():
     # When every image provider is down, the thumbnail must still be a full, DESIGNED frame (glow +
     # gradient + tech dots + accent), never a flat/near-empty dark rectangle.
-    from content_foundry.agents.visuals import _gradient_bg, _thumbnail_fallback_bg
+    from content_foundry.agents.visuals import _thumbnail_fallback_bg
 
     bg = _thumbnail_fallback_bg((1280, 720))
     assert bg.size == (1280, 720) and bg.mode == "RGB"
     colors = bg.getcolors(maxcolors=200000)
     assert colors is not None and len(colors) > 500  # rich, not a flat fill
-    assert list(bg.getdata()) != list(
-        _gradient_bg((1280, 720)).getdata()
-    )  # richer than a plain gradient
 
 
 def test_visuals_render_cards_and_captions(settings, good_script, tmp_path):
@@ -418,7 +412,9 @@ def test_visuals_split_long_scene_into_ordered_beat_clips(settings, good_script,
     assert [s.query for s in sv.shots] == scene.b_roll_keywords  # each beat -> its own search
     for shot in sv.shots:
         assert (tmp_path / shot.path).exists()
-        assert abs(shot.duration_sec - 2.0) < 0.01  # the 6s scene split evenly across 3 beats
+        assert shot.duration_sec > 0.5
+    # Beat durations weight by each sentence window's spoken length and sum to the exact 6s scene.
+    assert abs(sum(s.duration_sec for s in sv.shots) - 6.0) < 0.01
 
 
 def test_thumbnail_text_decoupled_from_title(settings, good_script, tmp_path):

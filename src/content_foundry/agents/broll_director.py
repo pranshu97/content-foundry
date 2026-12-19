@@ -14,6 +14,32 @@ from ..models import Script
 from ..prompts import load_prompt, render_prompt
 from ..providers.base import LLMProvider, extract_json
 from ..providers.tiering import TaskTier, select_model
+from .judge_checks import scrub_credential_clauses
+
+_BANNED_BROLL_QUERY_RE = (
+    "subscribe",
+    "like button",
+    "thumbs up",
+    "bell icon",
+    "notification bell",
+    "green screen",
+    "greenscreen",
+    "chroma",
+    "youtube",
+    "social media icon",
+    "lower third",
+    "button animation",
+    "icon animation",
+)
+
+
+def _sanitize_broll_query(query: str) -> str:
+    """Rewrite stock queries asking for chroma-key subscribe/like/icon animations into clean workspace B-roll."""
+    q = " ".join((query or "").split()).strip()
+    low = q.lower()
+    if any(tok in low for tok in _BANNED_BROLL_QUERY_RE):
+        return "engineer closing laptop desk"
+    return q
 
 
 class BrollDirector:
@@ -36,7 +62,7 @@ class BrollDirector:
         for scene in script.scenes:
             directed = queries.get(scene.index)
             if directed:
-                scene.b_roll_keywords = directed
+                scene.b_roll_keywords = [_sanitize_broll_query(q) for q in directed]
                 applied += 1
         if applied:
             self._log.info("broll_directed", scenes=applied)
@@ -46,11 +72,12 @@ class BrollDirector:
         # Hand the model the WHOLE script (every scene's narration, the on-screen stat/callout, and
         # the generator's first-draft keywords) so it can keep each shot relevant to what is said AND
         # deliberately distinct across scenes.
+        creator_bio = str(getattr(self._settings, "creator_bio", "") or "").strip()
         scenes_json = json.dumps(
             [
                 {
                     "index": s.index,
-                    "narration": s.narration,
+                    "narration": scrub_credential_clauses(s.narration, creator_bio) or s.narration,
                     "on_screen": s.on_screen_text or "",
                     "current_keywords": s.b_roll_keywords,
                 }

@@ -443,22 +443,27 @@ def test_authority_names_the_employer_but_still_bans_invented_achievements():
     assert "GENERAL level it is written" not in clause
 
 
-def test_authority_line_is_placed_after_the_hook_and_picks_the_fitting_role():
-    """A credential before the hook is runway, which the prompt bans outright; it only survives as a
-    'how I know this' clause welded to the claim the hook just made. And when the video is about a
-    company the presenter actually worked inside, the OLDER role is the one that makes them an
-    insider on that topic."""
+def test_authority_line_is_placed_after_30s_prefers_prior_role_and_bans_disclaimers():
+    """Credentials must NEVER appear in Scene 0 or the first 30s, must pick ONE role (preferring the
+    prior hands-on role by default unless the video is specifically about the current employer), use
+    short past-tense insider phrasing, ban negative disclaimers, and never become a slide."""
     from content_foundry.agents.script_generator import _creator_context
 
     clause = _creator_context("Senior Data Platform Engineer at Contoso, previously at Northwind")
-    assert "IMMEDIATELY AFTER the hook" in clause
+    assert "IMMEDIATELY AFTER the hook" not in clause
+    assert "STRICTLY AFTER THE INITIAL 30 SECONDS" in clause
+    assert "ZERO personal credentials in Scene 0" in clause
+    assert "Scene 1 or later" in clause
     assert "HOW YOU KNOW THIS" in clause and "not WHO YOU ARE" in clause
     assert "ONE sentence at most" in clause
-    assert (
-        "Hi, I am a Senior Data Platform Engineer" in clause
-    )  # the BAD exemplar is shown, not described
-    assert "PICK THE ROLE THAT FITS THIS VIDEO" in clause
+    assert "Hi, I am a Senior Data Platform Engineer" in clause
+    assert "PICK THE ROLE THAT FITS THIS VIDEO (ONE ONLY, PREFER NORTHWIND BY DEFAULT)" in clause
+    assert "NEVER both" in clause
     assert "even when it is the older one" in clause
+    assert "during my time at Northwind as a Data Platform Engineer," in clause
+    assert "when I was a Data Platform Engineer at Northwind," in clause
+    assert "I am not at Northwind" in clause  # explicitly banned negative disclaimer
+    assert "NEVER VISUALIZE CREDENTIALS AS A SLIDE" in clause
 
 
 def test_good_exemplar_is_off_topic_so_it_cannot_be_copied_verbatim():

@@ -1,7 +1,7 @@
 ## 7. Agent 1 — Data Fetcher
 
 ### 7.1 Purpose
-Ground the entire pipeline in **reality**. Agent 1 pulls fresh signals from external sources — a domain-agnostic **web search** by default (any niche), plus optional labor-market feeds (Adzuna/Layoffs/News/BLS) — normalizes them, then **deterministically** distills them into a structured, citation-ready `DataBrief` — **no LLM call**. Facts (numbers, titles, and snippets, each with its source URL) are extracted by code, which is free, fast, and guarantees zero hallucination. Everything downstream cites this brief.
+Ground the entire pipeline in **reality**. Agent 1 pulls fresh signals from **domain-agnostic web search** (`search`: DuckDuckGo with optional Tavily/Brave fallback), normalizes them, then **deterministically** distills them into a structured, citation-ready `DataBrief` — **no LLM call**. Facts (numbers, titles, and snippets, each with its source URL) are extracted by code, which is free, fast, and guarantees zero hallucination. Everything downstream cites this brief.
 
 ### 7.2 Inputs / outputs
 - **Input:** `topic_seed` (optional operator angle, e.g. "junior dev hiring"), `niche` (default from config), enabled source list.
@@ -10,15 +10,14 @@ Ground the entire pipeline in **reality**. Agent 1 pulls fresh signals from exte
 ### 7.3 Processing flow
 ```mermaid
 flowchart TD
-    A[Build enabled DataSources from registry] --> B[Fetch RawSignals in parallel]
-    B --> C[Normalize -> NormalizedSignal list]
-    C --> D[Dedup + rank by recency & relevance]
+    A[Build enabled DataSources from registry] --> B[Fetch NormalizedSignals]
+    B --> D[Dedup + rank by recency & relevance]
     D --> E[Cache to signal_cache]
     E --> F[Deterministic distill: extract KeyFacts from\nstructured fields + build angles from templates]
     F --> G[Validate & assemble DataBrief]
     G --> H[Persist artifact + provenance]
 ```
-1. **Fetch:** Each enabled `DataSource.fetch()` runs (`httpx` + `tenacity` retries). Sources: **Adzuna** (jobs/salary), **Layoffs** (RSS), **News**, **BLS**, and **Search** — a domain-agnostic web-search source that queries the run's topic (niche + idea) directly so **any** niche works, not just labor-market feeds (free via DuckDuckGo; optional Tavily/Brave for a stronger index). **Search fans out into multiple queries** — the base topic plus `SEARCH_QUERY_COUNT`-1 facet variants (`SEARCH_FACETS`, e.g. "topic salary", "topic statistics", "topic trends 2026") — whose hits are merged and de-duplicated by URL, so a run gathers many more *distinct*, number-rich facts instead of collapsing to a couple of near-duplicate headlines; a single failing angle is logged and skipped, and only a total wipe-out (every query errors) fails the source. Valid sources: `adzuna | layoffs | news | bls | search`. A failing source logs a warning and is skipped — the run continues with partial coverage.
+1. **Fetch:** `SearchSource.fetch()` runs (`httpx` / `ddgs` + `tenacity` retries), querying the run's topic (niche + idea) directly so **any** niche works out of the box (free via DuckDuckGo; optional Tavily/Brave chain automatically on rate-limit/empty). **Search fans out into multiple queries** — the base topic plus `SEARCH_QUERY_COUNT`-1 relevance-ranked facet variants (`SEARCH_FACETS`) — whose hits are merged and de-duplicated by URL, so a run gathers many distinct, number-rich facts instead of collapsing to a couple of near-duplicate headlines; a single failing angle is logged and skipped, and only a total wipe-out (every query errors) fails the source. Valid sources: `search`.
 2. **Normalize:** Source-specific payloads → uniform `NormalizedSignal` (`source`, `kind`, `title`, `value`, `unit`, `observed_at`, `url`, `raw`).
 3. **Dedup & rank:** Drop near-duplicates; rank by recency × relevance to `niche`/`topic_seed`.
 4. **Cache:** Store normalized signals in `signal_cache` (TTL `SIGNAL_CACHE_TTL_MIN`) to avoid hammering APIs during iteration.

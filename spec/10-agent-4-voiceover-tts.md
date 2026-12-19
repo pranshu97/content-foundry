@@ -106,35 +106,32 @@ class VoiceoverAsset(BaseModel):
     duration_sec: float
     sample_rate: int
     voice_id: str
-    provider: str                   # elevenlabs | edge | piper | openai | chatterbox
+    provider: str                   # elevenlabs | edge | chatterbox | indextts
     word_timings: list[WordTiming]
     scene_timings: list[SceneTiming]
     provenance: Provenance
 ```
 
 ### 10.5 Provider abstraction
-`TTSProvider.synthesize(text) -> (audio_bytes, word_timings | None)`:
-- **`ElevenLabsTTS`** (primary) — high quality; returns character/word timestamps natively.
+`TTSProvider.synthesize(text) -> TTSResult`:
+- **`ElevenLabsTTS`** — high-quality cloud TTS; returns character/word timestamps natively.
 - **`EdgeTTS`** — free Microsoft neural voices (online, no key); returns word timings.
-- **`PiperTTS`** — fully offline neural TTS (free; needs a downloaded `.onnx` voice).
-- **`OpenAITTS`** (fallback) — no native word timings ⇒ even-split per scene (burned captions off by default; see the caption note below).
-- **`ChatterboxTTS`** — free zero-shot **voice cloning** (Resemble AI, MIT-licensed ⇒ safe to monetize): clones your voice from one short (~15–30s) reference clip (`TTS_REFERENCE_CLIP`) and runs locally on GPU or CPU (`TTS_CLONE_DEVICE`). GPU is ~5× faster and needs the CUDA torch build (`pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124`); the default pip torch is CPU-only. A single Chatterbox generation caps at ~1000 tokens (~40s), so long scene narration is auto-split into sentence-sized chunks and the audio stitched — otherwise a long scene is truncated mid-sentence and the video cuts away before the line ends. Each chunk's leading/trailing silence is trimmed while keeping a `TTS_SILENCE_PAD_MS` buffer (default 150 ms) so stitched sentences don't accumulate dead air yet transitions stay natural (not abrupt). No native word timings ⇒ even-split per scene, so burned captions drift — leave them off and let YouTube auto-CC caption the audio (see the caption note below).
+- **`ChatterboxTTS`** — free zero-shot **voice cloning** (Resemble AI, MIT-licensed ⇒ safe to monetize): clones your voice from one short (~15–30s) reference clip (`TTS_REFERENCE_CLIP`) and runs locally on GPU or CPU (`TTS_CLONE_DEVICE`). Long scene narration is auto-split into sentence-sized chunks and stitched with asymmetric `TTS_EDGE_PAD_MS=55` / `TTS_TAIL_PAD_MS=85` pads, `TTS_MICRO_FADE_MS=15` raised-cosine micro-fades, and punctuation-scaled pauses.
+- **`IndexTTS2`** — free zero-shot voice cloning with emotion disentangled from timbre (`INDEXTTS_EMOTION`), running in its own dedicated venv via `providers/indextts2_worker.py` (persistent JSON line-protocol subprocess worker).
 Voice, model, and format come from `TTS_VOICE_ID` / `TTS_MODEL` / `TTS_FORMAT`.
 
-> **Captions (narration):** burned-in subtitles are **off by default** (`CAPTIONS_ENABLED=false`). Only ElevenLabs and Edge emit real word timings; Chatterbox/Piper/OpenAI even-split, which drifts — so YouTube's free auto-generated CC (run on the real final audio) is the default path. Enable burned narration captions only with a timing-capable voice. The on-screen **source citations** are a separate track and are always burned in (they aren't spoken, so YouTube CC can't reproduce them).
-
-**Voice by run-id parity:** `pick_voice(run_id, ...)` in `providers/tts.py` alternates the narrator so consecutive videos don't sound identical — the **male** voice (`TTS_VOICE_MALE`) for odd run ids, the **female** voice (`TTS_VOICE_FEMALE`) for even. Both blank ⇒ always use `TTS_VOICE_ID`. The chosen voice is recorded in `VoiceoverAsset.voice_id`.
+> **Captions (narration):** burned-in subtitles are **off by default** (`CAPTIONS_ENABLED=false`). Only ElevenLabs and Edge emit real word timings; Chatterbox/IndexTTS-2 synthesize per-chunk timings, so YouTube's free auto-generated CC (run on the real final audio) is the default path for long-form. Enable burned narration captions only with a timing-capable voice (or Shorts). The on-screen **source citations** are a separate track and are always burned in (they aren't spoken, so YouTube CC can't reproduce them).
 
 ### 10.6 Resumability hooks
-- The operator can swap the voice or hand-edit `voiceover.json` (e.g., trim a pause) and resume at Agent 5.
+- The operator can swap the voice, re-voice a single scene (`content-foundry voiceover --run-id <id> --scene N`), or hand-edit `voiceover.json` and resume at Agent 5.
 - If `assets/narration.mp3` already exists and is unchanged (hash match), re-runs are skipped unless `--force`.
 
 ### 10.7 Failure modes
 | Failure | Handling |
 |---------|----------|
-| TTS provider error / rate limit | `tenacity` retry, then fall back to secondary provider |
+| TTS provider error / rate limit | `tenacity` retry, then surface clear error |
 | Chunk stitch gap drift | Scene/word timings are locked to the **decoded** audio length — each chunk is measured and re-encoded into one gapless MP3, so the visuals never drift ahead of the voice |
-| TTS reports no word timings | Even-split per scene (Chatterbox/Piper/OpenAI); burned captions drift, so they're off by default — YouTube auto-CC captions the final audio |
+| TTS reports no word timings | Per-chunk/even-split per scene (Chatterbox/IndexTTS-2); burned captions off by default on long-form — YouTube auto-CC captions the final audio |
 
 ---
 

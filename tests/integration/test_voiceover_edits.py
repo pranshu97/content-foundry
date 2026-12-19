@@ -10,7 +10,6 @@ from typer.testing import CliRunner
 from content_foundry.agents import voiceover as voiceover_mod
 from content_foundry.cli import app
 from content_foundry.models import RunState, VoiceoverAsset
-from content_foundry.notifications import NullNotifier
 from content_foundry.pipeline.orchestrator import Orchestrator
 from content_foundry.production.captions import build_srt
 
@@ -29,10 +28,9 @@ def test_audio_edit_rerender_refreshes_timing_without_visual_generation(
     renderer = fakes.Render()
     orch = Orchestrator(
         settings,
-        notifier=NullNotifier(),
         dry_run=True,
         llm_provider=fakes.LLM(),
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        sources=[fakes.DataSource("search", sample_signals)],
         tts_provider=provider,
         image_provider=None,
         render_backend=renderer,

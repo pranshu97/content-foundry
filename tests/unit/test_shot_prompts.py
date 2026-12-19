@@ -97,39 +97,6 @@ def test_write_shot_prompts_keys_every_generated_image(tmp_path):
     assert "scene_0_shot_0" not in data
 
 
-def test_a_chart_is_distinguishable_from_a_paid_image(tmp_path):
-    """The whole point of the source field: a diagram ALSO carries a prompt (kept as the fallback
-    had the drawing failed), so without the source the operator cannot tell which shots are free
-    charts and which are the image-model output actually worth redoing by hand."""
-    scenes = [
-        _scene(
-            2,
-            [
-                VisualShot(
-                    path="assets/scenes/scene_2_shot_0.png",
-                    duration_sec=2.0,
-                    source="diagram",
-                    query="a levelling matrix",
-                    prompt="A printed levelling sheet on a table.",  # fallback, never used
-                ),
-                VisualShot(
-                    path="assets/scenes/scene_2_shot_1.png",
-                    duration_sec=2.0,
-                    source="google",
-                    query="a beat",
-                    prompt="A macro of a server lock.",
-                ),
-            ],
-        )
-    ]
-    write_shot_prompts(scenes, tmp_path)
-    data = json.loads((tmp_path / "shot_prompts.json").read_text(encoding="utf-8"))
-
-    redo = [k for k, v in data.items() if v["source"] != "diagram"]
-    assert redo == ["scene_2_shot_1"], "only the image-model shot should be flagged for redoing"
-    assert data["scene_2_shot_0"]["source"] == "diagram"
-
-
 def test_shot_prompts_round_trip_and_still_read_the_legacy_flat_format(tmp_path):
     """Files written before the source field existed are flat ``key -> prompt``; those prompts must
     still be restored, or a reuse pass would silently blank every prompt on an older run."""
@@ -148,16 +115,25 @@ def test_shot_prompts_round_trip_and_still_read_the_legacy_flat_format(tmp_path)
                     VisualShot(
                         path="assets/scenes/scene_0_shot_0.png",
                         duration_sec=2.0,
-                        source="diagram",
+                        source="google",
                         query="q",
                         prompt="p",
+                        shot_type="wide_environment",
+                        visual_meta={"subject": "room", "setting": "atrium"},
                     )
                 ],
             )
         ],
         tmp_path,
     )
-    assert _read_shot_prompts(tmp_path) == {"scene_0_shot_0": {"source": "diagram", "prompt": "p"}}
+    assert _read_shot_prompts(tmp_path) == {
+        "scene_0_shot_0": {
+            "source": "google",
+            "prompt": "p",
+            "shot_type": "wide_environment",
+            "visual_meta": {"subject": "room", "setting": "atrium"},
+        }
+    }
 
 
 def test_read_shot_prompts_survives_a_missing_or_corrupt_file(tmp_path):
@@ -186,60 +162,32 @@ def test_write_shot_prompts_skips_a_run_with_no_generated_images(tmp_path):
     assert not (tmp_path / "shot_prompts.json").exists()  # no empty file left behind
 
 
-def _chart_shot(spec: dict) -> VisualShot:
-    return VisualShot(
-        path="assets/scenes/scene_0_shot_0.png",
-        duration_sec=2.0,
-        source="diagram",
-        query="a beat",
-        prompt="the photographic fallback",
-        diagram=spec,
-    )
-
-
-SPEC = {"type": "bars", "items": [{"label": "a", "value": 1}], "title": "t"}
-
-
-def test_a_chart_carries_the_spec_that_drew_it(tmp_path):
-    """Run 0025's charts could not be redrawn after a layout fix, because the spec lived ONLY in
-    ``Visuals._shot_diagrams`` for the length of the run and was never written anywhere.
-
-    That made a purely COSMETIC fix impossible to apply: the only way back to a chart was to re-ask
-    the model, which returns different content, so the chart would have silently changed what it
-    said. Persisting the spec makes a redraw free, exact and hand-editable.
-    """
-    write_shot_prompts([_scene(0, [_chart_shot(SPEC)])], tmp_path)
-    stored = json.loads((tmp_path / "shot_prompts.json").read_text(encoding="utf-8"))
-    assert stored["scene_0_shot_0"]["diagram"] == SPEC
-    assert _read_shot_prompts(tmp_path)["scene_0_shot_0"]["diagram"] == SPEC
-
-
-def test_a_reused_chart_keeps_its_spec(tmp_path):
-    """A reuse pass has no spec in hand, so it must recover the previous one or the chart becomes
-    unredrawable the first time visuals are re-run without --force-images."""
-    write_shot_prompts([_scene(0, [_chart_shot(SPEC)])], tmp_path)
-    reused = VisualShot(
-        path="assets/scenes/scene_0_shot_0.png",
-        duration_sec=2.0,
-        source="reused",
-        query="a beat",
-        prompt="the photographic fallback",
-    )
-    write_shot_prompts([_scene(0, [reused])], tmp_path)
-    stored = json.loads((tmp_path / "shot_prompts.json").read_text(encoding="utf-8"))
-    assert stored["scene_0_shot_0"]["source"] == "diagram"  # resolved back through the prior file
-    assert stored["scene_0_shot_0"]["diagram"] == SPEC
-
-
-def test_a_plain_image_carries_no_diagram_key(tmp_path):
-    """The key is the discriminator, so it must be absent rather than null on a photographed shot."""
+def test_programmatic_graphic_props_and_reused_source_round_trip(tmp_path):
+    props = {"value": "-31%", "label": "Drop"}
     shot = VisualShot(
-        path="assets/scenes/scene_0_shot_0.png",
+        path="assets/scenes/scene_0_shot_0.mp4",
         duration_sec=2.0,
-        source="google",
-        query="a beat",
-        prompt="A tight macro of a server lock.",
+        source="programmatic_graphic",
+        query="stat",
+        visual_type="programmatic_graphic",
+        template_id="big_stat_card",
+        template_props=props,
     )
     write_shot_prompts([_scene(0, [shot])], tmp_path)
-    stored = json.loads((tmp_path / "shot_prompts.json").read_text(encoding="utf-8"))
-    assert "diagram" not in stored["scene_0_shot_0"]
+    stored = _read_shot_prompts(tmp_path)["scene_0_shot_0"]
+    assert stored["template_id"] == "big_stat_card"
+    assert stored["template_props"] == props
+
+    # A reuse pass recovers the original source from the previous shot_prompts.json.
+    reused = VisualShot(
+        path="assets/scenes/scene_0_shot_0.mp4",
+        duration_sec=2.0,
+        source="reused",
+        query="stat",
+        visual_type="programmatic_graphic",
+        template_id="big_stat_card",
+        template_props=props,
+    )
+    write_shot_prompts([_scene(0, [reused])], tmp_path)
+    stored2 = json.loads((tmp_path / "shot_prompts.json").read_text(encoding="utf-8"))
+    assert stored2["scene_0_shot_0"]["source"] == "programmatic_graphic"

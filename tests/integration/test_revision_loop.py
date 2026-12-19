@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from content_foundry.models import RunState, Verdict
-from content_foundry.notifications import NullNotifier
 from content_foundry.pipeline.orchestrator import Orchestrator
 
 
@@ -16,8 +15,9 @@ def test_revision_loop_exhausts_to_failed(settings, sample_signals, fakes, gener
         },
     )
     orch = Orchestrator(
-        settings, notifier=NullNotifier(), llm_provider=llm,
-        sources=[fakes.DataSource("adzuna", sample_signals)],
+        settings,
+        llm_provider=llm,
+        sources=[fakes.DataSource("search", sample_signals)],
     )
     result = orch.run(from_stage="fetch", to_stage="judge", niche="tech")
 

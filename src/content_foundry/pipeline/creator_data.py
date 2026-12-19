@@ -29,6 +29,7 @@ from ..models import Citation, KeyFact, utcnow
 # otherwise overflow the model's context window and silently break generation.
 MAX_ITEMS = 40
 MAX_CHARS = 600
+MAX_INSTRUCTION_FACT_CHARS = 2000
 
 # Leading "-", "*", "•" or "1." list markers from pasted notes. The trailing \s+ matters: it keeps a
 # negative number like "-5% churn" intact.
@@ -141,7 +142,10 @@ def extract_instruction_facts(instructions: str) -> list[KeyFact]:
     raw_chunks = [
         c.strip()
         for line in text.splitlines()
-        for c in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[-])", _BULLET.sub("", line).strip())
+        for c in re.split(
+            r"(?<=[.!?;])\s+(?=[A-Z0-9\"'(\[-]|first\b|second\b|third\b|then\b|while\b|add\b)",
+            _BULLET.sub("", line).strip(),
+        )
         if c.strip()
     ]
     for chunk in raw_chunks:
@@ -150,7 +154,7 @@ def extract_instruction_facts(instructions: str) -> list[KeyFact]:
         if not _NUMERIC_CLAIM_RE.search(scrubbed):
             continue
         statement, source = split_source(chunk)
-        statement = statement[:MAX_CHARS].strip()
+        statement = statement[:MAX_INSTRUCTION_FACT_CHARS].strip()
         key = statement.lower()
         if not statement or key in seen:
             continue

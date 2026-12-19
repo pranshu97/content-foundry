@@ -64,8 +64,7 @@ This keeps the format logic in one place (config), makes every downstream change
   scenes) uses `effective_*`, so a ~150-word Short passes the same gate a 900-word long-form does.
 - **Voiceover (Agent 4)** — unchanged; total length follows the (short) word count.
 - **Visuals (Agent 5, [11](11-agent-5-visuals-thumbnail.md))** — scene backgrounds/cards are
-  generated at `effective_resolution` (vertical for Shorts). Free image providers that honour a
-  WxH (Pollinations) return a true vertical image; any off-ratio source is fixed at render time.
+  generated at `effective_resolution` (vertical for Shorts via `GoogleImage` aspect ratio or render-time cover+crop).
 - **Renderer (Agent 6, [12](12-agent-6-video-renderer.md))** — reads `effective_resolution`,
   `effective_captions_enabled`, `effective_scene_transition`. **Aspect-preserving scaling**: the
   ffmpeg filtergraph now scales **to cover** then centre-crops (`scale=…:force_original_aspect_ratio=
@@ -164,6 +163,3 @@ Tune in `.env`: `SHORTS_TARGET_WORDS`, `SHORTS_SCENES`, `SHORTS_SCENE_TRANSITION
   `render_thumbnail` reads it back on the next render, so you can hand-tune the wording and re-run
   `content-foundry thumbnail` for full control. `--prompt "..."` overrides it directly; `--reset`
   rebuilds it from the script's `thumbnail_concept`.
-- **Your face in the thumbnail (optional).** By default (`THUMBNAIL_USE_AVATAR=false`) the thumbnail is
-  a single-stage AI image straight from the prompt. Set `THUMBNAIL_USE_AVATAR=true` to composite your
-  own avatar PNG (`AVATAR_IMAGE_PATH`, background auto-removed) onto a people-free generated background.

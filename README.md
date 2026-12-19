@@ -40,14 +40,13 @@ content-foundry run --niche "tech careers" --idea "your topic" --format short
 
 See [`spec/23-deployment-instructions.md`](spec/23-deployment-instructions.md) for full deployment,
 [`spec/17-cli-interface.md`](spec/17-cli-interface.md) for every command, and
-[`Human_Tasks.md`](Human_Tasks.md) for the manual setup checklist (API keys, OAuth, Telegram bot).
+[`Human_Tasks.md`](Human_Tasks.md) for the manual setup checklist (API keys, voice cloning, OAuth).
 
 ## Project layout
 
 ```
-src/content_foundry/    # the engine (models, agents, providers, pipeline, production, ...)
-dashboard/            # Streamlit review dashboard
-scripts/              # init_db, seed_demo, backup_secrets, recategorize, check_no_secrets, verify_templates
+src/content_foundry/    # the engine (models, agents, providers, pipeline, production, safeguards, ...)
+scripts/              # init_db, backup_secrets, recategorize, check_no_secrets, verify_templates
 tests/                # unit / agent / integration / e2e (dry-run)
 spec/                 # the authoritative specification (26 chapters)
 output/runs/<run_id>/ # per-run artifacts + media + package.md
@@ -55,7 +54,7 @@ output/runs/<run_id>/ # per-run artifacts + media + package.md
 
 Everything that makes a checkout *yours* - keys, OAuth token, voice sample, avatar - is gitignored.
 `python scripts/backup_secrets.py` bundles them into one restorable file to keep off-machine; see
-[step 14 of `Human_Tasks.md`](Human_Tasks.md).
+[step 13 of `Human_Tasks.md`](Human_Tasks.md).
 
 ## Cost discipline
 
@@ -68,11 +67,11 @@ hallucination-proof.
 
 Cost levers (cheapest first):
 - **Free Gemini text chain or local LLM** — `PRIMARY_PROVIDER=google` (free-tier AI Studio model fallback chain) or `PRIMARY_PROVIDER=local` (Ollama / LM Studio / vLLM) makes text generation free, while `GOOGLE_IMAGE_API_KEY` isolates any paid image billing strictly to images.
-- **Free voice** — `TTS_PROVIDER=edge` (Microsoft neural, free, no key) or `piper` (fully offline), or **clone your own voice** free & locally with `chatterbox` (MIT) or `indextts` (IndexTTS-2, Apache-2.0 — emotion separated from timbre, tone-matched reference window, sentence/year/compound-safe chunking, and padded micro-fade silence trimming). Paid: elevenlabs / openai. Voices auto-alternate male/female by run number.
-- **Free animated motion graphics & visuals** — `ENABLE_PROGRAMMATIC_GRAPHICS=true` renders deterministic 1080p30 dark-mode animated HTML/CSS/SVG templates (`big_stat_card`, `evidence_card`, `split_comparison`, `rubric_checklist`, `animated_chart`, `architecture_flow`, `code_ide_mockup`) locally via headless Chromium → FFmpeg for $0; add free Pexels + Pixabay keys for strict on-topic B-roll (`BROLL_RELEVANCE_THRESHOLD` + cliché/style blacklist). Any gap beat with no paid image provider cascades cleanly to real stock B-roll or animated motion graphics — never ugly fallback slides.
+- **Free voice** — `TTS_PROVIDER=edge` (Microsoft neural, free, no key), or **clone your own voice** free & locally with `chatterbox` (MIT) or `indextts` (IndexTTS-2, Apache-2.0 — emotion separated from timbre, tone-matched reference window, sentence/year/compound-safe chunking, and padded micro-fade silence trimming). Paid option: `elevenlabs`.
+- **Free animated motion graphics & visuals** — `ENABLE_PROGRAMMATIC_GRAPHICS=true` renders deterministic 1080p30 dark-mode animated HTML/CSS/SVG templates (`big_stat_card`, `evidence_card`, `split_comparison`, `rubric_checklist`, `animated_chart`, `architecture_flow`, `code_ide_mockup`) locally via headless Chromium → FFmpeg for $0; add free Pexels + Pixabay keys for strict on-topic B-roll (`BROLL_RELEVANCE_THRESHOLD` + cliché/style blacklist). Any gap beat with `IMAGE_PROVIDER=none` cascades cleanly to real stock B-roll or animated motion graphics — never ugly fallback slides.
 - **Pre-render Storyboard Critic** — `ENABLE_STORYBOARD_CRITIC=true` deterministically + LLM-audits the entire visual storyboard *before* spending a single paid image call, enforcing video-wide setting diversity (`MAX_SETTING_ARCHETYPE_REPEATS`), human presence (`MIN_HUMAN_PRESENCE_RATIO`), zero physical/floating text, and verified `SOURCE //` badges.
 - **Your data & brief are enforced, not just read** — `--data` injects your own facts above web research; `--instructions` promotes any concrete figures you specify into citable facts (so grounding never strips them), decomposes paragraphs into atomic asks with coverage repair, and fails the Judge if a specified number is altered.
-- **Free research (default)** — `ENABLED_SOURCES=search` runs free DuckDuckGo web research on your run's topic (with automatic Tavily/Brave fallback when configured and `LOW_TIER_SOURCE_DOMAINS` filtering), so it works on **any** niche out of the box; labor-market feeds (adzuna/layoffs/bls) are opt-in add-ons.
+- **Free research (default)** — `ENABLED_SOURCES=search` runs free DuckDuckGo web research on your run's topic (with automatic Tavily/Brave fallback when configured and `LOW_TIER_SOURCE_DOMAINS` filtering), so it works on **any** niche out of the box.
 - **Free idea discovery** — `IDEA_MINING_ENABLED=true` + a free `YOUTUBE_API_KEY` mines *proven* outlier videos in your niche (views far above the channel's median) so each run builds a topic with demonstrated demand instead of a guess; best-effort, so it never blocks a run.
 - **Free studio polish** — scene sound effects (`SFX_ENABLED`), procedural UI transition ticks/whooshes (`PROGRAMMATIC_SFX_ENABLED`), a vocal-carved `-30 dB` dark ambient studio bed (`ENABLE_AMBIENT_MUSIC`), scene crossfades, warm grade, and Like / Subscribe nudges are all local.
 - **`--profile cheap`** — deterministic judge + no paid image API + a single revision.
@@ -97,8 +96,7 @@ These ship on by default (or behind one flag) and are what turn a rendered file 
 - **Monetization** — optional affiliate resources (`AFFILIATE_ENABLED`) resolved *before* the script is written (curated niche catalog first, live Amazon/Educative/DesignGurus/Exponent/Fenzo resolution second), woven naturally into the middle `25–75%` of the video and placed above chapters with Amazon pinned last.
 - **Idea sourcing** — `BRAINSTORM_ENABLED` proposes angles, `IDEA_MINING_ENABLED` grounds them in
   proven outlier videos from your niche.
-- **Operations** — a Streamlit review dashboard, a scheduler, Telegram notifications, per-run logs,
-  and full resume-from-any-stage.
+- **Operations** — CLI inspection (`status`, `list`, `report`, `config check`), `package.md` human review bundle, per-run `run.log` JSONL logs, off-machine credential backup, and full resume-from-any-stage.
 
 ## Testing
 

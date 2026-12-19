@@ -79,14 +79,8 @@ def build_llm_provider(settings: Settings) -> LLMProvider:
 
 
 def build_tts_provider(settings: Settings, *, run_id: str | None = None) -> TTSProvider:
-    from .tts import pick_voice
-
-    voice = pick_voice(
-        run_id,
-        male=settings.tts_voice_male,
-        female=settings.tts_voice_female,
-        default=settings.tts_voice_id,
-    )
+    _ = run_id  # accepted for caller compatibility; narrator voice comes from tts_voice_id / reference clip
+    voice = settings.tts_voice_id
     if settings.tts_provider == "elevenlabs":
         from .tts import ElevenLabsTTS
 
@@ -100,10 +94,6 @@ def build_tts_provider(settings: Settings, *, run_id: str | None = None) -> TTSP
         from .tts import EdgeTTS
 
         return EdgeTTS(voice)
-    if settings.tts_provider == "piper":
-        from .tts import PiperTTS
-
-        return PiperTTS(settings.piper_model_path, settings.piper_executable)
     if settings.tts_provider == "chatterbox":
         from .tts import ChatterboxTTS
 
@@ -146,19 +136,13 @@ def build_tts_provider(settings: Settings, *, run_id: str | None = None) -> TTSP
             reference_window_sec=settings.tts_reference_window_sec,
             tone="neutral" if settings.tts_tone == "auto" else settings.tts_tone,
         )
-    from .tts import OpenAITTS
-
-    return OpenAITTS(settings.openai_api_key, voice)
+    raise ConfigError(f"Unknown TTS provider: {settings.tts_provider}")
 
 
-def _make_single_image(name: str, settings: Settings) -> ImageProvider | None:
-    if name == "none":
+def build_image_provider(settings: Settings) -> ImageProvider | None:
+    if settings.image_provider == "none":
         return None
-    if name == "openai":
-        from .image import OpenAIImage
-
-        return OpenAIImage(settings.openai_api_key)
-    if name == "google":
+    if settings.image_provider == "google":
         from .image import GoogleImage
 
         # effective_google_image_api_key, never google_api_key: image generation is the ONLY thing
@@ -166,27 +150,7 @@ def _make_single_image(name: str, settings: Settings) -> ImageProvider | None:
         return GoogleImage(
             settings.effective_google_image_api_key, settings.google_image_models_list
         )
-    if name == "pollinations":
-        from .image import PollinationsImage
-
-        return PollinationsImage()
-    from .image import StabilityImage
-
-    return StabilityImage(settings.stability_api_key)
-
-
-def build_image_provider(settings: Settings) -> ImageProvider | None:
-    primary = _make_single_image(settings.image_provider, settings)
-    if primary is None:
-        return None
-    if settings.image_fallback_provider == settings.image_provider:
-        return primary
-    secondary = _make_single_image(settings.image_fallback_provider, settings)
-    if secondary is None:
-        return primary
-    from .image import FallbackImageProvider
-
-    return FallbackImageProvider(primary, secondary)
+    raise ConfigError(f"Unknown image provider: {settings.image_provider}")
 
 
 def build_broll_client(settings: Settings) -> BrollClient:
@@ -222,17 +186,6 @@ def build_broll_client(settings: Settings) -> BrollClient:
                 ban_phrases=ban_phrases or None,
             )
         )
-    if settings.coverr_api_key:
-        from .broll import CoverrBrollClient
-
-        clients.append(
-            CoverrBrollClient(
-                settings.coverr_api_key,
-                settings.broll_pool_size,
-                min_score=min_score,
-                ban_phrases=ban_phrases or None,
-            )
-        )
     if not clients:
         from .broll import NullBrollClient
 
@@ -245,24 +198,9 @@ def build_broll_client(settings: Settings) -> BrollClient:
 
 
 def build_render_backend(settings: Settings) -> RenderBackend:
-    if settings.render_backend == "ffmpeg":
-        from .render_backend import FfmpegBackend
+    from .render_backend import FfmpegBackend
 
-        return FfmpegBackend(
-            settings.ffmpeg_path, settings.video_encoder, settings.audio_loudness_lufs
-        )
-    if settings.render_backend == "moviepy":
-        from .render_backend import MoviePyBackend
-
-        return MoviePyBackend()
-    from .render_backend import AvatarBackend, FfmpegBackend
-
-    fallback = (
-        FfmpegBackend(settings.ffmpeg_path, settings.video_encoder, settings.audio_loudness_lufs)
-        if settings.render_fallback
-        else None
-    )
-    return AvatarBackend(settings.avatar_provider, settings.heygen_api_key, fallback)
+    return FfmpegBackend(settings.ffmpeg_path, settings.video_encoder, settings.audio_loudness_lufs)
 
 
 def _bundled_sfx_dir():

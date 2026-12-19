@@ -313,24 +313,6 @@ def _vocab(text: str) -> set[str]:
     return set(_WORD.findall((text or "").lower()))
 
 
-def select_referrals(settings, *, tags, script_text: str = "") -> list[AffiliateLink]:
-    """Static-referral links relevant to this video: platforms NAMED in the script (strongest signal,
-    listed first) then platforms whose tags overlap the topic. Empty when affiliate is off."""
-    if not _enabled(settings):
-        return []
-    vocab = _vocab(" ".join(tags or []) + " " + str(getattr(settings, "target_niche", "")))
-    script_lower = (script_text or "").lower()
-    named: list[_Platform] = []
-    matched: list[_Platform] = []
-    for p in enabled_platforms(settings):
-        names = (p.key, p.label.lower(), *p.aliases)
-        if any(n in script_lower for n in names):
-            named.append(p)
-        elif p.tags & vocab:
-            matched.append(p)
-    return [AffiliateLink(p.label, _referral_url(settings, p), p.blurb) for p in (*named, *matched)]
-
-
 _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 # Framing/filler words that make a headline a worse BOOK-search query (a canonical book isn't titled
 # "how to ace ... in 2026"); stripped from the ENDS of the topic so the core SUBJECT leads the query.
@@ -421,20 +403,6 @@ def tag_amazon_url(url: str, tag: str) -> str | None:
         return None
     domain, asin = m.group(1).rstrip("."), m.group(2)
     return f"https://www.amazon.{domain}/dp/{asin}/?tag={tag}"
-
-
-def resolve_links(
-    settings, *, tags, script_text: str = "", amazon_link: AffiliateLink | None = None
-) -> list[AffiliateLink]:
-    """The final, capped list of affiliate links for a video (referrals + an optional Amazon product).
-    Empty when affiliate is off."""
-    if not _enabled(settings):
-        return []
-    links = select_referrals(settings, tags=tags, script_text=script_text)
-    if amazon_link:
-        links = [*links, amazon_link]
-    cap = int(getattr(settings, "affiliate_max_links", 4) or 4)
-    return links[:cap]
 
 
 # ------------------------------------------------ resolve-first (BEFORE generation)

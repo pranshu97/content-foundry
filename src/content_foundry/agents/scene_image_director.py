@@ -14,12 +14,10 @@ from typing import Any
 
 from ..config import MOTION_TEMPLATE_IDS
 from ..logging import get_logger
-from ..production.diagram import diagram_type
 from ..prompts import load_prompt, render_prompt
 from ..providers.base import LLMProvider, extract_json
 from ..providers.tiering import TaskTier, select_model
 
-_MAX_AVOID = 14  # bound the context: the most recent compositions carry the most risk of repetition
 _SIGNATURE_WORDS = 14  # enough to capture "An over-the-shoulder shot of a dim minimalist office"
 
 SHOT_TYPE_INSTRUCTIONS: dict[str, str] = {
@@ -28,9 +26,11 @@ SHOT_TYPE_INSTRUCTIONS: dict[str, str] = {
         "space, depth, and natural light geometry; no macro close-ups."
     ),
     "medium_human_action": (
-        "Medium 50mm candid editorial shot featuring one or two real people in frame seen from "
-        "behind, in three-quarter profile, or walking/working at middle distance (faces turned "
-        "away from camera and hands out of macro close-up so anatomy stays natural)."
+        "Medium 50mm candid editorial shot featuring one or two real people in frame — e.g. candid "
+        "three-quarter side profile, two colleagues collaborating across a workbench or glass board "
+        "at middle distance, or natural mid-distance desk/keyboard interaction (keep faces angled "
+        "away from direct close-up and hands out of macro close-up; do NOT default to a lone figure "
+        "in a dark overcoat seen from behind)."
     ),
     "tight_physical_detail": (
         "Tight 85mm-100mm macro still-life detail focused on a concrete physical object, hardware "
@@ -50,14 +50,23 @@ SETTING_ARCHETYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "office_conference_room",
         re.compile(
             r"\b(?:conference\s+room|boardroom|briefing\s+room|meeting\s+room|empty\s+office|"
-            r"corner\s+office|executive\s+office|open-plan\s+office|corporate\s+room|glass\s+atrium)\b",
+            r"corner\s+office|executive\s+office|executive\s+study|open-plan\s+office|bullpen|"
+            r"corporate\s+room|auditorium|town\s+hall|seating\s+alcove)\b",
+            re.I,
+        ),
+    ),
+    (
+        "atrium_mezzanine_bridge",
+        re.compile(
+            r"\b(?:atrium|mezzanine|skybridge|pedestrian\s+bridge|concourse|vaulted\s+ceiling|"
+            r"glass\s+bridge|multi-story\s+corporate|brutalist\s+concrete)\b",
             re.I,
         ),
     ),
     (
         "server_datacenter",
         re.compile(
-            r"\b(?:server\s+aisle|server\s+room|data\s+center|datacenter|rack\s+bay|colocation)\b",
+            r"\b(?:server\s+aisle|server\s+room|data\s+center|datacenter|rack\s+bay|colocation|cleanroom)\b",
             re.I,
         ),
     ),
@@ -71,28 +80,81 @@ SETTING_ARCHETYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "workshop_lab_bench",
         re.compile(
-            r"\b(?:test\s+bench|hardware\s+lab|verification\s+lab|workshop|loading\s+bay|warehouse|bench)\b",
+            r"\b(?:test\s+bench|hardware\s+lab|verification\s+lab|metrology|materials\s+testing|"
+            r"workshop|loading\s+bay|staging\s+bay|liquidation\s+floor|power\s+bay|warehouse|bench)\b",
             re.I,
         ),
     ),
     (
         "exterior_campus_street",
         re.compile(
-            r"\b(?:exterior|courtyard|campus|plaza|rooftop|sidewalk|street|bridge|park\s+path|facade)\b",
+            r"\b(?:exterior|courtyard|campus|plaza|rooftop|sidewalk|street|park\s+path|facade)\b",
             re.I,
         ),
     ),
     (
         "transit_commute",
         re.compile(
-            r"\b(?:train\s+platform|station|rail\s+car|ferry|terminal|parking\s+deck|crosswalk)\b",
+            r"\b(?:train\s+platform|rail\s+platform|rail\s+station|station|rail\s+car|ferry|"
+            r"transit\s+hub|terminal|parking\s+deck|crosswalk)\b",
             re.I,
         ),
     ),
     (
         "home_cafe_studio",
         re.compile(
-            r"\b(?:apartment|home\s+study|kitchen\s+table|coffee\s+shop|cafe|cafeteria|lounge|studio)\b",
+            r"\b(?:apartment|home\s+study|residential\s+study|drafting\s+table|kitchen\s+table|"
+            r"coffee\s+shop|cafe|cafeteria|lounge|studio|showroom)\b",
+            re.I,
+        ),
+    ),
+)
+
+SUBJECT_ARCHETYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "person_from_behind_coat",
+        re.compile(
+            r"(?:\b(?:trench\s+coat|overcoat|wool\s+coat|wool\s+jacket|charcoal\s+blazer|charcoal\s+sweater)\b)"
+            r"|(?:\b(?:seen|viewed)\s+from\s+behind\b)"
+            r"|(?:\b(?:solitary|lone)\s+(?:professional|engineer|figure|commuter|traveler|worker)\b.*\bwalking\s+away\b)",
+            re.I,
+        ),
+    ),
+    (
+        "two_colleagues_candid",
+        re.compile(
+            r"\b(?:two\s+(?:engineers|colleagues|professionals|developers|workers)|candid\s+side\s+profile|"
+            r"three-quarter\s+profile|collaborating\s+across)\b",
+            re.I,
+        ),
+    ),
+    (
+        "workspace_hands_keyboard",
+        re.compile(
+            r"\b(?:typing\s+on|mechanical\s+keyboard|trackpad|sketchpad|stylus|whiteboard\s+marker)\b",
+            re.I,
+        ),
+    ),
+    (
+        "macro_switch_gauge",
+        re.compile(
+            r"\b(?:breaker\s+toggle|toggle\s+switch|indicator\s+switch|status\s+indicator|dial\s+indicator|"
+            r"deadbolt|titanium\s+slider|compression\s+spring|caliper|sorting\s+sieve)\b",
+            re.I,
+        ),
+    ),
+    (
+        "desk_still_life",
+        re.compile(
+            r"\b(?:closed\s+(?:matte\s+)?laptop|closed\s+black\s+leather\s+portfolio|ceramic\s+mug|"
+            r"weekender\s+bag|rolling\s+suitcase|rolling\s+luggage)\b",
+            re.I,
+        ),
+    ),
+    (
+        "server_hardware_rack",
+        re.compile(
+            r"\b(?:compute\s+tray|nvme|drive\s+sled|drive\s+bay|oscilloscope|heatsink|equipment\s+return\s+crates)\b",
             re.I,
         ),
     ),
@@ -101,11 +163,16 @@ SETTING_ARCHETYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _HUMAN_POS_RE = re.compile(
     r"\b(?:person|people|engineer|engineers|worker|workers|colleague|colleagues|commuter|"
     r"commuters|figure|figures|silhouette|silhouetted|man|woman|pedestrian|pedestrians|"
-    r"seated\s+from\s+behind|seen\s+from\s+behind|walking\s+away|three-quarter\s+profile)\b",
+    r"seated\s+from\s+behind|seen\s+from\s+behind|walking\s+away|three-quarter\s+profile|"
+    r"side\s+profile)\b",
     re.I,
 )
 _HUMAN_NEG_RE = re.compile(
     r"\b(?:no\s+people|no\s+person|nobody|unoccupied|empty\s+room|depopulated|without\s+people)\b",
+    re.I,
+)
+_NEG_CLAUSE_MASK_RE = re.compile(
+    r"\b(?:zero|no|without|forbid|never)\s+[^.,;]{1,80}",
     re.I,
 )
 _PHYSICAL_TEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -142,6 +209,24 @@ _PHYSICAL_TEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def _with_masked_negatives(prompt: str, transform_fn: Any) -> str:
+    """Apply ``transform_fn`` only outside ``zero ...`` / ``no ...`` negative guardrail clauses."""
+    if not prompt:
+        return ""
+    placeholders: list[str] = []
+
+    def _stash(m: re.Match[str]) -> str:
+        idx = len(placeholders)
+        placeholders.append(m.group(0))
+        return f"__NEGCLAUSE{idx}__"
+
+    masked = _NEG_CLAUSE_MASK_RE.sub(_stash, prompt)
+    transformed = str(transform_fn(masked))
+    for idx, orig in enumerate(placeholders):
+        transformed = transformed.replace(f"__NEGCLAUSE{idx}__", orig)
+    return transformed
+
+
 def classify_setting_archetype(setting: str, prompt: str = "") -> str:
     """Map a scene's setting/prompt into a canonical video-wide architectural motif bucket."""
     blob = f"{setting or ''} {prompt or ''}"
@@ -150,6 +235,17 @@ def classify_setting_archetype(setting: str, prompt: str = "") -> str:
             return name
     low = (setting or "").strip().lower()
     return low[:32] if low else "other_environment"
+
+
+def classify_subject_archetype(subject: str, prompt: str = "") -> str:
+    """Map a shot's focal subject/pose into a canonical video-wide motif bucket."""
+    positive_prompt = _NEG_CLAUSE_MASK_RE.sub(" ", prompt or "")
+    blob = f"{subject or ''} {positive_prompt}"
+    for name, pat in SUBJECT_ARCHETYPE_PATTERNS:
+        if pat.search(blob):
+            return name
+    low = " ".join(re.findall(r"[a-z]{4,}", (subject or "").lower())[:3])
+    return low or "editorial_artifact"
 
 
 def setting_archetype_counts(history: list[dict[str, Any]]) -> dict[str, int]:
@@ -163,8 +259,20 @@ def setting_archetype_counts(history: list[dict[str, Any]]) -> dict[str, int]:
     return counts
 
 
+def subject_archetype_counts(history: list[dict[str, Any]]) -> dict[str, int]:
+    """Count occurrences of each canonical subject/pose archetype across the entire video so far."""
+    counts: dict[str, int] = {}
+    for item in history or []:
+        s_arch = str(item.get("subject_archetype") or "") or classify_subject_archetype(
+            str(item.get("subject") or ""), ""
+        )
+        counts[s_arch] = counts.get(s_arch, 0) + 1
+    return counts
+
+
 def has_human_presence(prompt: str, meta: dict[str, Any] | None = None) -> bool:
     """True when a prompt/metadata depicts at least one human figure without negating people."""
+    positive_prompt = _NEG_CLAUSE_MASK_RE.sub(" ", prompt or "")
     if (
         isinstance(meta, dict)
         and isinstance(meta.get("has_human"), bool)
@@ -172,7 +280,7 @@ def has_human_presence(prompt: str, meta: dict[str, Any] | None = None) -> bool:
         and not _HUMAN_NEG_RE.search(prompt or "")
     ):
         return True
-    txt = f"{prompt or ''} {(meta or {}).get('subject', '')}"
+    txt = f"{positive_prompt} {(meta or {}).get('subject', '')}"
     if _HUMAN_NEG_RE.search(prompt or ""):
         return False
     return bool(_HUMAN_POS_RE.search(txt))
@@ -182,15 +290,7 @@ def find_physical_text_leaks(prompt: str) -> list[str]:
     """Detect prompts asking the image model to render printed/embossed/engraved/quoted lettering."""
     if not prompt:
         return []
-    # Strip negative-constraint clauses ("zero legible printed text", "no printed documents") first
-    # so the style bible's own bans never false-trigger the detector!
-    scrubbed_neg = re.sub(
-        r"\b(?:zero|no|without|forbid|never)\s+(?:legible\s+|floating\s+|visible\s+|readable\s+)*"
-        r"(?:ui\s+text|printed\s+\w+|document\s+headers?|embossed\s+\w+|engraved\s+[\w\s]{1,24}|laser-etched\s+\w+)",
-        " ",
-        prompt,
-        flags=re.I,
-    )
+    scrubbed_neg = _NEG_CLAUSE_MASK_RE.sub(" ", prompt)
     hits: list[str] = []
     for label, pat in _PHYSICAL_TEXT_PATTERNS:
         if pat.search(scrubbed_neg):
@@ -202,44 +302,47 @@ def scrub_physical_text_cues(prompt: str) -> str:
     """Deterministically rewrite physical/printed/engraved text requests into blank/closed surfaces."""
     if not prompt:
         return ""
-    out = prompt
-    out = re.sub(
-        r"\b(?:reading|titled|labeled|labelled|stamped|inscribed|marked)\s+[\"'][^\"']{1,60}[\"']",
-        "with clean unlabelled surfaces",
-        out,
-        flags=re.I,
-    )
-    out = re.sub(
-        r"\bprinted\s+(?:document|documents|page|pages|sheet|sheets|memo|ledger|report|form|contract)s?\b",
-        "closed unlabelled archival folders",
-        out,
-        flags=re.I,
-    )
-    out = re.sub(
-        r"\bprinted\s+(?:text|words|lettering|numbers|figures)\b",
-        "clean matte texture",
-        out,
-        flags=re.I,
-    )
-    out = re.sub(
-        r"\b(?:document\s+header|letterhead|typed\s+header|typed\s+page)s?\b",
-        "clean unlabelled cover",
-        out,
-        flags=re.I,
-    )
-    out = re.sub(
-        r"\bembossed\s+(?:seal|stamp|crest|lettering|text|logo)s?\b",
-        "smooth matte finish",
-        out,
-        flags=re.I,
-    )
-    out = re.sub(
-        r"\b(?:laser-etched|etched|engraved)\s+(?:plate|label|placard|nameplate|part\s+number|serial\s+number|text|lettering|words)s?\b",
-        "brushed unlabelled metal surface",
-        out,
-        flags=re.I,
-    )
-    return re.sub(r"\s{2,}", " ", out).strip()
+
+    def _scrub_body(body: str) -> str:
+        out = re.sub(
+            r"\b(?:reading|titled|labeled|labelled|stamped|inscribed|marked)\s+[\"'][^\"']{1,60}[\"']",
+            "with clean unlabelled surfaces",
+            body,
+            flags=re.I,
+        )
+        out = re.sub(
+            r"\bprinted\s+(?:document|documents|page|pages|sheet|sheets|memo|ledger|report|form|contract)s?\b",
+            "closed unlabelled archival folders",
+            out,
+            flags=re.I,
+        )
+        out = re.sub(
+            r"\bprinted\s+(?:text|words|lettering|numbers|figures)\b",
+            "clean matte texture",
+            out,
+            flags=re.I,
+        )
+        out = re.sub(
+            r"\b(?:document\s+header|letterhead|typed\s+header|typed\s+page)s?\b",
+            "clean unlabelled cover",
+            out,
+            flags=re.I,
+        )
+        out = re.sub(
+            r"\bembossed\s+(?:seal|stamp|crest|lettering|text|logo)s?\b",
+            "smooth matte finish",
+            out,
+            flags=re.I,
+        )
+        return re.sub(
+            r"\b(?:laser-etched|etched|engraved)\s+(?:plate|label|placard|nameplate|part\s+number|serial\s+number|text|lettering|words)s?\b",
+            "brushed unlabelled metal surface",
+            out,
+            flags=re.I,
+        )
+
+    cleaned = _with_masked_negatives(prompt, _scrub_body)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
 @dataclass(frozen=True)
@@ -257,11 +360,7 @@ def build_bidirectional_window(
     before: int = 2,
     after: int = 2,
 ) -> str:
-    """Format the 5-beat bidirectional script window around ``target_index``.
-
-    Emits ``<prev2_context>`` .. ``<prev1_context>`` .. ``<current_context>`` (explicitly marked
-    as the target beat) .. ``<post1_context>`` .. ``<post2_context>`` bounded by ``before``/``after``.
-    """
+    """Format the 5-beat bidirectional script window around ``target_index``."""
     if not all_lines or not (0 <= target_index < len(all_lines)):
         return "<current_context></current_context>"
     parts: list[str] = []
@@ -283,7 +382,7 @@ def format_visual_history(
     window_size: int = 3,
     max_archetype_repeats: int = 2,
 ) -> str:
-    """Render rolling ``window_size`` AI scenes PLUS video-wide exhausted setting archetypes."""
+    """Render rolling ``window_size`` AI scenes PLUS video-wide exhausted setting & subject archetypes."""
     if not history:
         return "  (none yet — first AI image scene)"
     lines: list[str] = []
@@ -296,20 +395,30 @@ def format_visual_history(
             lines.append(
                 f"  - shot_type={st} | setting={setting} | subject={subj} | dominant_objects={json.dumps(objs)}"
             )
-    counts = setting_archetype_counts(history)
-    exhausted = sorted(k for k, c in counts.items() if c >= max(1, max_archetype_repeats))
-    if exhausted:
+    cap = max(1, max_archetype_repeats)
+    exhausted_settings = sorted(k for k, c in setting_archetype_counts(history).items() if c >= cap)
+    if exhausted_settings:
         lines.append(
             "  - EXHAUSTED VIDEO-WIDE SETTING ARCHETYPES (0 remaining budget — STRICTLY FORBIDDEN "
-            f"for the rest of this video): {', '.join(exhausted)}. Choose a fresh archetype such "
-            "as exterior_campus_street, transit_commute, workshop_lab_bench, corridor_lobby, or home_cafe_studio."
+            f"for the rest of this video): {', '.join(exhausted_settings)}. Choose a fresh location "
+            "archetype such as exterior_campus_street, transit_commute, workshop_lab_bench, "
+            "server_datacenter, corridor_lobby, or home_cafe_studio."
+        )
+    exhausted_subjects = sorted(k for k, c in subject_archetype_counts(history).items() if c >= cap)
+    if exhausted_subjects:
+        lines.append(
+            "  - EXHAUSTED VIDEO-WIDE SUBJECT ARCHETYPES (0 remaining budget — STRICTLY FORBIDDEN "
+            f"for the rest of this video): {', '.join(exhausted_subjects)}. Switch subject motif "
+            "(e.g. candid side-profile colleagues collaborating across a table, mid-distance "
+            "workspace keyboard/sketchpad action, or fresh mechanical/hardware objects — NEVER "
+            "another person in a dark coat seen from behind)."
         )
     return "\n".join(lines) or "  (none yet)"
 
 
 def find_cliche_hits(prompt: str, banlist: list[str]) -> list[str]:
-    """Return every banned cliche term appearing inside ``prompt`` (case-insensitive, word-bounded)."""
-    low = (prompt or "").lower()
+    """Return every banned cliche term appearing inside ``prompt`` outside negative clauses."""
+    low = _NEG_CLAUSE_MASK_RE.sub(" ", prompt or "").lower()
     hits: list[str] = []
     for raw in banlist:
         term = (raw or "").strip().lower()
@@ -322,14 +431,19 @@ def find_cliche_hits(prompt: str, banlist: list[str]) -> list[str]:
 
 
 def scrub_cliche_phrases(prompt: str, banlist: list[str], *, style_bible: str = "") -> str:
-    """Deterministically remove banned cliche phrases from ``prompt`` and append style bible if missing."""
-    cleaned = prompt or ""
-    for raw in sorted(banlist, key=len, reverse=True):
-        term = (raw or "").strip()
-        if not term:
-            continue
-        pat = re.compile(r"\b" + re.escape(term) + r"s?\b", re.IGNORECASE)
-        cleaned = pat.sub("industrial enclosure", cleaned)
+    """Deterministically remove banned cliche phrases outside negative clauses."""
+
+    def _scrub_body(body: str) -> str:
+        out = body
+        for raw in sorted(banlist, key=len, reverse=True):
+            term = (raw or "").strip()
+            if not term:
+                continue
+            pat = re.compile(r"\b" + re.escape(term) + r"s?\b", re.IGNORECASE)
+            out = pat.sub("architectural surface", out)
+        return out
+
+    cleaned = _with_masked_negatives(prompt or "", _scrub_body)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     if style_bible and "zero neon glow" not in cleaned.lower():
         cleaned = f"{cleaned.rstrip('. ')}. {style_bible.rstrip('. ')}."
@@ -378,7 +492,7 @@ _PHYSICAL_ANCHORS = frozenset(
 def infer_visual_meta(
     prompt: str, shot_type: str, raw_meta: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Extract normalized ``{subject, setting, setting_archetype, has_human, shot_type, dominant_objects}`` metadata."""
+    """Extract normalized ``{subject, setting, setting_archetype, subject_archetype, has_human, shot_type, dominant_objects}`` metadata."""
     raw = raw_meta or {}
     subj = str(raw.get("subject") or "").strip()
     setting = str(raw.get("setting") or "").strip()
@@ -396,11 +510,13 @@ def infer_visual_meta(
     if not setting:
         setting = " ".join(objs[:2]) if objs else "modern workspace"
     arch = classify_setting_archetype(setting, prompt)
+    s_arch = classify_subject_archetype(subj, prompt)
     human = has_human_presence(prompt, raw)
     return {
         "subject": subj,
         "setting": setting,
         "setting_archetype": arch,
+        "subject_archetype": s_arch,
         "has_human": human,
         "shot_type": shot_type or str(raw.get("shot_type") or "wide_environment"),
         "dominant_objects": objs[:4],
@@ -408,11 +524,7 @@ def infer_visual_meta(
 
 
 def composition_signature(prompt: str) -> str:
-    """The opening clause of a prompt \u2014 where the camera strategy, subject and setting are declared.
-
-    That is exactly what was repeating across scenes (8 of 12 shots in one run opened with
-    "over-the-shoulder..."), so it is the part later scenes must be shown in order to avoid it.
-    """
+    """The opening clause of a prompt — where the camera strategy, subject and setting are declared."""
     return " ".join((prompt or "").split()[:_SIGNATURE_WORDS]).strip()
 
 
@@ -421,94 +533,6 @@ class SceneImageDirector:
         self._settings = settings
         self._llm = llm_provider
         self._log = get_logger(component="scene_image_director")
-        # shot index -> diagram spec, for shots the director judged better DRAWN than photographed.
-        # Populated by compose(); read by the caller straight after, so the instance must be kept.
-        self.diagrams: dict[int, dict] = {}
-
-    def compose(
-        self,
-        *,
-        shots: list[tuple[int, str]],
-        narration: str = "",
-        on_screen_text: str = "",
-        niche: str = "",
-        title: str = "",
-        description: str = "",
-        already_used: list[str] | None = None,
-    ) -> dict[int, str]:
-        """Return ``{shot_index: image_prompt}`` for the given shots — one LLM call for the whole scene.
-        Empty when there are no shots or the model output is unusable (the caller then uses its
-        deterministic template). Shots the model omits simply fall back individually.
-
-        ``shots`` pairs each shot's index with the EXACT words spoken while it is on screen. That line
-        is the only content signal the director gets: the script's stock-search beat used to be passed
-        too, and it actively dragged images toward generic footage of the domain (a scene about pay
-        bands carried the beat "corporate interview panel room", so the image showed an interview
-        instead of the money). Keying by INDEX rather than by beat text also means two shots that
-        happen to share a beat can never collapse onto one image.
-        """
-        wanted = [(i, line.strip()) for i, line in shots if line and line.strip()]
-        if not wanted:
-            return {}
-        model = select_model(
-            self._settings, TaskTier.LIGHT, fallback=self._settings.generator_model
-        )
-        used = [s for s in (already_used or []) if s.strip()][-_MAX_AVOID:]
-        beats_payload = [
-            {"shot": i, "spoken_while_this_shot_is_on_screen": line} for i, line in wanted
-        ]
-        system = render_prompt(
-            load_prompt("scene_image_director.system"),
-            beats_json=json.dumps(beats_payload, ensure_ascii=False, indent=2),
-            narration=narration or "",
-            on_screen=on_screen_text or "",
-            style=self._settings.visual_style,
-            niche=niche or self._settings.target_niche or "",
-            # The video's own title/description are what let a generic beat hint ("person working in
-            # modern office") become a shot about THIS video — the same lever that lifted the
-            # thumbnail director. render_prompt is a named .replace, so these must ALWAYS be passed.
-            title=title or "",
-            description=description or "",
-            # Each scene is its own LLM call with no memory of the others, so without this every
-            # scene independently reaches for the same safe composition.
-            already_used="\n".join(f"    - {s}" for s in used) or "    (nothing yet)",
-        )
-        resp = self._llm.complete(
-            "Return ONLY the JSON now.",
-            system=system,
-            temperature=0.85,  # a touch of spread so shots in one scene don't converge
-            max_tokens=self._settings.llm_max_tokens,
-            model=model,
-        )
-        # The model may return a bare array or a {"shots": [...]} object; extract_json only recovers
-        # objects, so try a direct parse first, then fall back to it.
-        try:
-            data = json.loads(resp.text.strip())
-        except json.JSONDecodeError:
-            data = json.loads(extract_json(resp.text))
-        items = data.get("shots") if isinstance(data, dict) else data
-        valid = {i for i, _ in wanted}
-        out: dict[int, str] = {}
-        for item in items or []:
-            if not isinstance(item, dict):
-                continue
-            raw = item.get("shot")
-            if raw is None:
-                continue
-            try:
-                key = int(raw)
-            except (TypeError, ValueError):
-                continue
-            prompt = (item.get("prompt") or "").strip()
-            if key in valid and prompt:
-                out[key] = prompt
-                # A shot may ALSO carry a diagram spec. It rides a side channel rather than changing
-                # compose()'s return type, so every existing caller is untouched — and the prompt is
-                # still required, which guarantees a fallback when the render fails.
-                spec = item.get("diagram")
-                if diagram_type(spec) and isinstance(spec, dict):
-                    self.diagrams[key] = spec
-        return out
 
     def compose_dual(
         self,
@@ -543,15 +567,25 @@ class SceneImageDirector:
         )
         hist_list = list(visual_history or [])
         human_so_far = sum(1 for h in hist_list if h.get("has_human"))
+        subj_counts = subject_archetype_counts(hist_list)
+        back_coat_exhausted = subj_counts.get("person_from_behind_coat", 0) >= max_arch
         need_human = shot_key == "medium_human_action" or (
             len(hist_list) >= 2 and (human_so_far / max(1, len(hist_list) + 1)) < min_human
         )
         shot_instr = SHOT_TYPE_INSTRUCTIONS[shot_key]
         if need_human and shot_key != "tight_physical_detail":
-            shot_instr += (
-                " MANDATORY HUMAN PRESENCE ON THIS BEAT: include 1-2 real people seen from behind, "
-                "walking at middle distance, or in three-quarter silhouette (do NOT output an empty depopulated room)."
-            )
+            if back_coat_exhausted:
+                shot_instr += (
+                    " MANDATORY HUMAN PRESENCE ON THIS BEAT (person_from_behind_coat is EXHAUSTED): "
+                    "depict two colleagues in candid three-quarter side profile collaborating across "
+                    "a table/bench or natural mid-distance desk keyboard interaction — NEVER a lone "
+                    "figure in a coat seen from behind."
+                )
+            else:
+                shot_instr += (
+                    " MANDATORY HUMAN PRESENCE ON THIS BEAT: include 1-2 real people in candid "
+                    "side profile, collaborating at middle distance, or working naturally at a bench/desk."
+                )
         window_block = build_bidirectional_window(
             all_lines, target_index, before=before, after=after
         )
@@ -618,23 +652,23 @@ class SceneImageDirector:
 _FALLBACK_SETTINGS_POOL: tuple[tuple[str, str, list[str]], ...] = (
     (
         "exterior glass campus courtyard",
-        "two engineers seen from behind walking past wet slate planters",
+        "two colleagues in candid side profile walking past wet slate planters",
         ["slate planters", "campus walkway", "overcast daylight"],
     ),
     (
         "industrial hardware test bench",
-        "brushed aluminum compute tray beside digital caliper",
-        ["compute tray", "caliper", "steel bench"],
+        "brushed aluminum compute tray beside benchtop oscilloscope",
+        ["compute tray", "oscilloscope", "steel bench"],
     ),
     (
         "quiet engineering corridor",
-        "solitary engineer seen from behind walking past frosted glass panels",
+        "two developers in three-quarter profile conversing beside frosted glass panels",
         ["frosted glass", "corridor floor", "architectural light"],
     ),
     (
         "home study oak desk by rain-streaked window",
-        "closed matte laptop beside ceramic mug and unlabelled notebook",
-        ["closed laptop", "ceramic mug", "window light"],
+        "engineer typing on mechanical keyboard at middle distance beside ceramic mug",
+        ["mechanical keyboard", "ceramic mug", "window light"],
     ),
     (
         "cool server aisle walkway",
@@ -642,29 +676,39 @@ _FALLBACK_SETTINGS_POOL: tuple[tuple[str, str, list[str]], ...] = (
         ["drive bay", "anodized latch", "aisle floor"],
     ),
     (
-        "commuter rail station platform at morning light",
-        "commuters in winter coats seen from behind waiting beside steel canopy",
-        ["platform canopy", "steel bench", "morning light"],
-    ),
-    (
         "daylit architectural briefing room",
         "long concrete table with closed unlabelled folders",
         ["concrete table", "closed folder", "architectural glass"],
     ),
     (
-        "campus cafe mezzanine",
-        "two colleagues in silhouette seated across a small round timber table",
-        ["timber table", "mezzanine rail", "natural window light"],
+        "commuter rail station platform at morning light",
+        "commuter seen from behind waiting beside steel canopy",
+        ["platform canopy", "steel bench", "morning light"],
     ),
     (
-        "hardware verification lab",
-        "oscilloscope chassis and unlabelled aluminum heatsink on ESD mat",
-        ["heatsink", "ESD mat", "lab bench"],
+        "acoustic recording studio booth",
+        "matte condenser microphone on articulated boom arm over ash-wood table",
+        ["condenser microphone", "boom arm", "ash-wood table"],
+    ),
+    (
+        "campus cafe lounge",
+        "colleague working with stylus on sketchpad at round timber table",
+        ["sketchpad", "timber table", "natural window light"],
+    ),
+    (
+        "architectural materials workshop",
+        "solid cast-bronze architectural door latch set flush in walnut frame",
+        ["cast-bronze latch", "walnut frame", "workshop daylight"],
     ),
     (
         "downtown pedestrian plaza outside glass tower",
-        "workers seen from behind crossing damp stone pavers in cool daylight",
+        "pedestrians crossing damp stone pavers at middle distance in cool daylight",
         ["stone pavers", "tower entrance", "morning shadow"],
+    ),
+    (
+        "metrology drafting table",
+        "brushed brass divider compass resting on unlabelled slate slab",
+        ["brass compass", "slate slab", "side window light"],
     ),
 )
 
@@ -680,6 +724,7 @@ def build_editorial_fallback_prompt(
     hist_list = list(visual_history or [])
     used_settings = {str(h.get("setting") or "").strip().lower() for h in hist_list}
     arch_counts = setting_archetype_counts(hist_list)
+    subj_counts = subject_archetype_counts(hist_list)
     max_arch = int(getattr(settings, "max_setting_archetype_repeats", 2))
     min_human = float(getattr(settings, "min_human_presence_ratio", 0.35))
     shot_key = shot_type if shot_type in SHOT_TYPE_INSTRUCTIONS else "wide_environment"
@@ -695,7 +740,8 @@ def build_editorial_fallback_prompt(
         if c_set.strip().lower() in used_settings:
             continue
         c_arch = classify_setting_archetype(c_set, c_subj)
-        if arch_counts.get(c_arch, 0) >= max_arch:
+        c_sarch = classify_subject_archetype(c_subj, c_subj)
+        if arch_counts.get(c_arch, 0) >= max_arch or subj_counts.get(c_sarch, 0) >= max_arch:
             continue
         if want_human and not has_human_presence(c_subj):
             continue
@@ -707,12 +753,15 @@ def build_editorial_fallback_prompt(
     setting, base_subj, dom_objs = picked
     has_person = has_human_presence(base_subj)
     if want_human and not has_person:
-        base_subj = f"an engineer seen from behind beside {base_subj}"
+        if subj_counts.get("two_colleagues_candid", 0) < max_arch:
+            base_subj = f"two engineers in candid side profile working beside {base_subj}"
+        else:
+            base_subj = f"engineer at middle distance working with {base_subj}"
         has_person = True
 
     camera_lead = {
         "wide_environment": "Wide 28mm architectural establishing photograph",
-        "medium_human_action": "Medium 50mm candid editorial photograph with figures seen from behind",
+        "medium_human_action": "Medium 50mm candid editorial photograph",
         "tight_physical_detail": "Tight 90mm macro physical-detail photograph with shallow depth of field",
     }[shot_key]
     style_bible = str(
@@ -732,7 +781,7 @@ def build_editorial_fallback_prompt(
     ][:3]
     topic_anchor = f" evoking {' '.join(salient)}," if salient else ""
     people_guard = (
-        "Faces turned away from camera, no close-up hands, zero legible printed text, no logos, no watermark."
+        "Faces angled away from camera, no macro close-up hands, zero legible printed text, no logos, no watermark."
         if has_person
         else "No visible faces, no hands, zero legible printed text, no logos, no watermark."
     )
@@ -747,6 +796,7 @@ def build_editorial_fallback_prompt(
         "subject": base_subj,
         "setting": setting.strip(),
         "setting_archetype": classify_setting_archetype(setting, clean_prompt),
+        "subject_archetype": classify_subject_archetype(base_subj, clean_prompt),
         "has_human": has_person,
         "shot_type": shot_key,
         "dominant_objects": list(dom_objs),

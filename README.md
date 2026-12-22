@@ -105,9 +105,3 @@ pytest                # unit + agent + integration + e2e dry-run, ≥85% coverag
 ```
 
 All tests run offline — vendors are mocked behind their protocols; no real network or API calls.
-
-## Live channel
-
-Watch the output live: **[youtube.com/@TheCrackedEng](https://www.youtube.com/@TheCrackedEng)**
-
-> **Disclaimer:** This channel is 100% generated, voiced, and published autonomously by this repository.
